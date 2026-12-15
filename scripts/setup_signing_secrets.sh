@@ -37,12 +37,13 @@ if not m:
 print(m.group(1))
 ' "$ORIGIN_URL")"
 
-TMP_KS="$(mktemp /tmp/locus-release.XXXXXX.jks)"
-trap 'rm -f "$TMP_KS"' EXIT
+TMP_DIR="$(mktemp -d)"
+TMP_KS="$TMP_DIR/locus-release.jks"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 ALIAS="locus_key"
 STORE_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-KEY_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+KEY_PASS="$STORE_PASS"
 
 keytool -genkeypair \
   -v \

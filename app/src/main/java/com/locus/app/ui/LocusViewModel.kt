@@ -168,12 +168,29 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCategory(category: CategoryEntity) = viewModelScope.launch {
         db.categoryDao().update(category)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+    }
+
+    fun moveCategory(category: CategoryEntity, direction: Int) = viewModelScope.launch {
+        val list = allCategories.value
+            .filter { it.module == category.module }
+            .toMutableList()
+        val idx = list.indexOfFirst { it.id == category.id }
+        val targetIdx = idx + direction
+        if (idx == -1 || targetIdx !in list.indices) return@launch
+        val moved = list.removeAt(idx)
+        list.add(targetIdx, moved)
+        list.forEachIndexed { index, item ->
+            db.categoryDao().update(item.copy(sortOrder = index))
+        }
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun deleteCategory(category: CategoryEntity) = viewModelScope.launch {
         val sameModuleCount = allCategories.value.count { it.module == category.module }
         if (sameModuleCount > 1) {
             db.categoryDao().delete(category)
+            com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
         }
     }
 

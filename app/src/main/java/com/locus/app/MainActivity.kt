@@ -17,6 +17,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_OPEN_VOICE_RECORDER = "com.locus.app.action.OPEN_VOICE_RECORDER"
+        const val ACTION_OPEN_TASKS = "com.locus.app.action.OPEN_TASKS"
         const val ACTION_OPEN_NEW_TASK = "com.locus.app.action.OPEN_NEW_TASK"
         const val ACTION_OPEN_COMMONPLACE = "com.locus.app.action.OPEN_COMMONPLACE"
         const val EXTRA_CATEGORY_ID = "extra_category_id"
@@ -60,6 +61,14 @@ class MainActivity : ComponentActivity() {
             ACTION_OPEN_VOICE_RECORDER -> {
                 incomingWidgetAction = WidgetLaunchAction(
                     type = "VOICE",
+                    nonce = System.nanoTime()
+                )
+            }
+            ACTION_OPEN_TASKS -> {
+                val catId = intent.getLongExtra(EXTRA_CATEGORY_ID, -1L)
+                incomingWidgetAction = WidgetLaunchAction(
+                    type = "TASKS",
+                    categoryId = catId,
                     nonce = System.nanoTime()
                 )
             }

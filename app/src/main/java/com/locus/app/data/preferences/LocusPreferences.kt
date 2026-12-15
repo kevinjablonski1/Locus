@@ -88,6 +88,8 @@ class LocusPreferences(private val context: Context) {
         }
     }
 
+    val widgetTaskCategoryId: Flow<Long?> = context.dataStore.data.map { it[KEY_WIDGET_TASK_CAT_ID] }
+
     suspend fun getWidgetTaskCategoryId(): Long? {
         return context.dataStore.data.map { it[KEY_WIDGET_TASK_CAT_ID] }.first()
     }
@@ -95,6 +97,8 @@ class LocusPreferences(private val context: Context) {
     suspend fun setWidgetCommonplaceIndex(index: Int) {
         context.dataStore.edit { it[KEY_WIDGET_CP_INDEX] = index }
     }
+
+    val widgetCommonplaceIndex: Flow<Int> = context.dataStore.data.map { it[KEY_WIDGET_CP_INDEX] ?: 0 }
 
     suspend fun getWidgetCommonplaceIndex(): Int {
         return context.dataStore.data.map { it[KEY_WIDGET_CP_INDEX] ?: 0 }.first()

@@ -3,6 +3,8 @@ package com.locus.app.widgets
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,9 +61,11 @@ class ToggleWidgetTaskCallback : ActionCallback {
         parameters: ActionParameters
     ) {
         val taskId = parameters[TaskIdKey] ?: return
-        val db = LocusDatabase.getInstance(context)
-        val task = db.taskDao().getAllSnapshot().find { it.id == taskId } ?: return
-        db.taskDao().toggleTaskCompletion(task)
+        withContext(Dispatchers.IO) {
+            val db = LocusDatabase.getInstance(context)
+            val task = db.taskDao().getAllSnapshot().find { it.id == taskId } ?: return@withContext
+            db.taskDao().toggleTaskCompletion(task)
+        }
         refreshAllLocusWidgets(context)
     }
 }
@@ -72,14 +76,16 @@ class CycleWidgetTaskCategoryCallback : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
-        val db = LocusDatabase.getInstance(context)
-        val prefs = LocusPreferences(context)
-        val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
-        val cycleList: List<Long?> = listOf(null) + taskCats.map { it.id }
-        val current = prefs.getWidgetTaskCategoryId()
-        val idx = cycleList.indexOf(current)
-        val next = cycleList[(idx + 1).coerceAtLeast(0) % cycleList.size]
-        prefs.setWidgetTaskCategoryId(next)
+        withContext(Dispatchers.IO) {
+            val db = LocusDatabase.getInstance(context)
+            val prefs = LocusPreferences(context)
+            val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
+            val cycleList: List<Long?> = listOf(null) + taskCats.map { it.id }
+            val current = prefs.getWidgetTaskCategoryId()
+            val idx = cycleList.indexOf(current)
+            val next = cycleList[(idx + 1).coerceAtLeast(0) % cycleList.size]
+            prefs.setWidgetTaskCategoryId(next)
+        }
         LocusTasksWidget().update(context, glanceId)
     }
 }
@@ -90,9 +96,11 @@ class ShuffleWidgetCommonplaceCallback : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
-        val prefs = LocusPreferences(context)
-        val nextIdx = prefs.getWidgetCommonplaceIndex() + 1
-        prefs.setWidgetCommonplaceIndex(nextIdx)
+        withContext(Dispatchers.IO) {
+            val prefs = LocusPreferences(context)
+            val nextIdx = prefs.getWidgetCommonplaceIndex() + 1
+            prefs.setWidgetCommonplaceIndex(nextIdx)
+        }
         LocusCommonplaceWidget().update(context, glanceId)
     }
 }
@@ -100,30 +108,47 @@ class ShuffleWidgetCommonplaceCallback : ActionCallback {
 class LocusTasksWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val (catLabel, visibleTasks, selectedCatId) = withContext(Dispatchers.IO) {
-            val db = LocusDatabase.getInstance(context)
-            val prefs = LocusPreferences(context)
-            val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
-            val selId = prefs.getWidgetTaskCategoryId()
-            val activeCat = taskCats.find { it.id == selId }
-            val label = activeCat?.name ?: "All Tasks"
-            val tasks = db.taskDao().getAllSnapshot()
-                .filter { selId == null || it.categoryId == selId }
-                .filter { !it.completed }
-                .take(4)
-            Triple(label, tasks, selId)
-        }
+        val db = LocusDatabase.getInstance(context)
+        val prefs = LocusPreferences(context)
 
-        val quickAddIntent = Intent(context, MainActivity::class.java).apply {
-            action = MainActivity.ACTION_OPEN_NEW_TASK
-            putExtra(MainActivity.EXTRA_CATEGORY_ID, selectedCatId ?: -1L)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val (initialCats, initialTasks, initialSelId) = withContext(Dispatchers.IO) {
+            Triple(
+                db.categoryDao().getAllSnapshot(),
+                db.taskDao().getAllSnapshot(),
+                prefs.getWidgetTaskCategoryId()
+            )
         }
 
         provideContent {
+            val allCats by db.categoryDao().observeAll().collectAsState(initial = initialCats)
+            val allTasks by db.taskDao().observeAll().collectAsState(initial = initialTasks)
+            val selectedCatId by prefs.widgetTaskCategoryId.collectAsState(initial = initialSelId)
+
+            val taskCats = allCats.filter { it.module == AppModule.TASKS }
+            val activeCat = taskCats.find { it.id == selectedCatId }
+            val catLabel = activeCat?.name ?: "All Tasks"
+            val effectiveCatId = activeCat?.id
+            val visibleTasks = allTasks
+                .filter { effectiveCatId == null || it.categoryId == effectiveCatId }
+                .filter { !it.completed }
+                .take(5)
+
+            val openTasksIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_TASKS
+                putExtra(MainActivity.EXTRA_CATEGORY_ID, effectiveCatId ?: -1L)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+
+            val quickAddIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_NEW_TASK
+                putExtra(MainActivity.EXTRA_CATEGORY_ID, effectiveCatId ?: -1L)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+
             TasksWidgetContent(
                 categoryLabel = catLabel,
                 tasks = visibleTasks,
+                openTasksIntent = openTasksIntent,
                 quickAddIntent = quickAddIntent
             )
         }
@@ -134,6 +159,7 @@ class LocusTasksWidget : GlanceAppWidget() {
 private fun TasksWidgetContent(
     categoryLabel: String,
     tasks: List<TaskEntity>,
+    openTasksIntent: Intent,
     quickAddIntent: Intent
 ) {
     val bg = ColorProvider(Color(0xFFFFFFFF))
@@ -146,6 +172,7 @@ private fun TasksWidgetContent(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(bg)
+            .clickable(actionStartActivity(openTasksIntent))
             .padding(14.dp)
     ) {
         Row(
@@ -155,7 +182,7 @@ private fun TasksWidgetContent(
             Box(
                 modifier = GlanceModifier
                     .background(pillBg)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
                     .clickable(actionRunCallback<CycleWidgetTaskCategoryCallback>())
             ) {
                 Text(
@@ -163,49 +190,72 @@ private fun TasksWidgetContent(
                     style = TextStyle(color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 )
             }
-            Spacer(GlanceModifier.defaultWeight())
+            Spacer(
+                GlanceModifier
+                    .defaultWeight()
+                    .height(28.dp)
+                    .clickable(actionStartActivity(openTasksIntent))
+            )
             Box(
                 modifier = GlanceModifier
-                    .size(28.dp)
+                    .size(30.dp)
                     .background(pillBg)
                     .clickable(actionStartActivity(quickAddIntent)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "+",
-                    style = TextStyle(color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    style = TextStyle(color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 )
             }
         }
 
-        Spacer(GlanceModifier.height(8.dp))
+        Spacer(GlanceModifier.height(6.dp))
 
         if (tasks.isEmpty()) {
-            Text(
-                text = "All clear in $categoryLabel",
-                style = TextStyle(color = textMuted, fontSize = 13.sp)
-            )
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .defaultWeight()
+                    .clickable(actionStartActivity(openTasksIntent)),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = "All clear in $categoryLabel · Tap to open",
+                    style = TextStyle(color = textMuted, fontSize = 13.sp)
+                )
+            }
         } else {
             tasks.forEach { task ->
                 Row(
                     modifier = GlanceModifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clickable(
-                            actionRunCallback<ToggleWidgetTaskCallback>(
-                                actionParametersOf(TaskIdKey to task.id)
-                            )
-                        ),
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "○",
-                        style = TextStyle(color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    )
-                    Spacer(GlanceModifier.width(8.dp))
+                    Box(
+                        modifier = GlanceModifier
+                            .size(32.dp)
+                            .clickable(
+                                actionRunCallback<ToggleWidgetTaskCallback>(
+                                    actionParametersOf(TaskIdKey to task.id)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "○",
+                            style = TextStyle(color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    Spacer(GlanceModifier.width(4.dp))
                     Text(
                         text = task.title,
                         maxLines = 1,
+                        modifier = GlanceModifier
+                            .defaultWeight()
+                            .padding(vertical = 4.dp)
+                            .clickable(actionStartActivity(openTasksIntent)),
                         style = TextStyle(color = textMain, fontSize = 13.5.sp)
                     )
                 }
@@ -217,25 +267,29 @@ private fun TasksWidgetContent(
 class LocusCommonplaceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val chosen = withContext(Dispatchers.IO) {
-            val db = LocusDatabase.getInstance(context)
-            val prefs = LocusPreferences(context)
-            val entries: List<CommonplaceEntryWithTags> = db.commonplaceDao().getAllWithTagsSnapshot()
-            val rawIdx = prefs.getWidgetCommonplaceIndex()
-            if (entries.isNotEmpty()) {
+        val db = LocusDatabase.getInstance(context)
+        val prefs = LocusPreferences(context)
+
+        val (initialEntries, initialIdx) = withContext(Dispatchers.IO) {
+            db.commonplaceDao().getAllWithTagsSnapshot() to prefs.getWidgetCommonplaceIndex()
+        }
+
+        provideContent {
+            val entries by db.commonplaceDao().observeAllWithTags().collectAsState(initial = initialEntries)
+            val rawIdx by prefs.widgetCommonplaceIndex.collectAsState(initial = initialIdx)
+
+            val chosen = if (entries.isNotEmpty()) {
                 entries[Math.floorMod(rawIdx, entries.size)]
             } else {
                 null
             }
-        }
 
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            action = MainActivity.ACTION_OPEN_COMMONPLACE
-            putExtra(MainActivity.EXTRA_COMMONPLACE_ID, chosen?.entry?.id ?: -1L)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_COMMONPLACE
+                putExtra(MainActivity.EXTRA_COMMONPLACE_ID, chosen?.entry?.id ?: -1L)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
 
-        provideContent {
             CommonplaceWidgetContent(
                 entry = chosen,
                 openIntent = openAppIntent
