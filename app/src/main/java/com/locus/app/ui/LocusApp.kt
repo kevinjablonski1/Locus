@@ -1,0 +1,1775 @@
+package com.locus.app.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.locus.app.data.local.*
+import com.locus.app.data.preferences.FontScaleOption
+import com.locus.app.ui.theme.*
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LocusApp(viewModel: LocusViewModel) {
+    val userPrefs by viewModel.userPrefs.collectAsStateWithLifecycle()
+    val allCategories by viewModel.allCategories.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val ideas by viewModel.ideas.collectAsStateWithLifecycle()
+    val commonplaceEntries by viewModel.commonplaceEntries.collectAsStateWithLifecycle()
+
+    var activeModule by remember { mutableStateOf(AppModule.TASKS) }
+    var selectedTaskCatId by remember { mutableStateOf<Long?>(null) }
+    var selectedIdeaCatId by remember { mutableStateOf<Long?>(null) }
+    var selectedCpCatId by remember { mutableStateOf<Long?>(null) }
+
+    var showArchivedIdeas by remember { mutableStateOf(false) }
+    var completedExpanded by remember { mutableStateOf(true) }
+
+    // Active Overlays / Modals
+    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var showTaskSheet by remember { mutableStateOf(false) }
+
+    var showNewIdeaSheet by remember { mutableStateOf(false) }
+    var viewingIdeaId by remember { mutableStateOf<Long?>(null) }
+
+    var viewingCpId by remember { mutableStateOf<Long?>(null) }
+    var editingCp by remember { mutableStateOf<CommonplaceEntryWithTags?>(null) }
+    var showCpEditor by remember { mutableStateOf(false) }
+
+    var showSearch by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    fun toast(msg: String) = scope.launch {
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+    }
+
+    LocusTheme(
+        darkTheme = userPrefs.darkMode,
+        fontScale = userPrefs.fontScale,
+        activeModule = activeModule
+    ) {
+        val colors = LocalLocusColors.current
+        val accent = colors.accentFor(activeModule)
+
+        val moduleCategories = remember(allCategories, activeModule) {
+            allCategories.filter { it.module == activeModule }
+        }
+        val activeSelectedCatId = when (activeModule) {
+            AppModule.TASKS -> selectedTaskCatId
+            AppModule.IDEAS -> selectedIdeaCatId
+            AppModule.COMMONPLACE -> selectedCpCatId
+        }
+
+        Scaffold(
+            containerColor = colors.bgApp,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                Column(modifier = Modifier.background(colors.bgApp).statusBarsPadding()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = when (activeModule) {
+                                AppModule.TASKS -> "Tasks"
+                                AppModule.IDEAS -> "Ideas"
+                                AppModule.COMMONPLACE -> "Commonplace"
+                            },
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = colors.textPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (activeModule == AppModule.COMMONPLACE && commonplaceEntries.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    viewingCpId = commonplaceEntries.random().entry.id
+                                }) {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = "Random Passage", tint = colors.textSecondary)
+                                }
+                            }
+                            IconButton(onClick = { showSearch = true }) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Global Search", tint = colors.textSecondary)
+                            }
+                            IconButton(onClick = { showSettings = true }) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = colors.textSecondary)
+                            }
+                        }
+                    }
+
+                    // Category Filter Strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CategoryFilterChip(
+                            label = "All",
+                            colorHex = null,
+                            selected = activeSelectedCatId == null,
+                            accent = accent,
+                            onClick = {
+                                when (activeModule) {
+                                    AppModule.TASKS -> selectedTaskCatId = null
+                                    AppModule.IDEAS -> selectedIdeaCatId = null
+                                    AppModule.COMMONPLACE -> selectedCpCatId = null
+                                }
+                            }
+                        )
+                        moduleCategories.forEach { cat ->
+                            CategoryFilterChip(
+                                label = cat.name,
+                                colorHex = cat.colorHex,
+                                selected = activeSelectedCatId == cat.id,
+                                accent = accent,
+                                onClick = {
+                                    when (activeModule) {
+                                        AppModule.TASKS -> selectedTaskCatId = cat.id
+                                        AppModule.IDEAS -> selectedIdeaCatId = cat.id
+                                        AppModule.COMMONPLACE -> selectedCpCatId = cat.id
+                                    }
+                                }
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.clickable { showSettings = true }
+                        ) {
+                            Text(
+                                text = "+ Manage",
+                                fontSize = 13.sp,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = {
+                        when (activeModule) {
+                            AppModule.TASKS -> {
+                                editingTask = null
+                                showTaskSheet = true
+                            }
+                            AppModule.IDEAS -> showNewIdeaSheet = true
+                            AppModule.COMMONPLACE -> {
+                                editingCp = null
+                                showCpEditor = true
+                            }
+                        }
+                    },
+                    containerColor = accent,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Add")
+                }
+            },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = colors.bgSurface,
+                    tonalElevation = 0.dp
+                ) {
+                    val items = listOf(
+                        Triple(AppModule.TASKS, "Tasks", Icons.Rounded.TaskAlt),
+                        Triple(AppModule.IDEAS, "Ideas", Icons.Rounded.Lightbulb),
+                        Triple(AppModule.COMMONPLACE, "Commonplace", Icons.Rounded.Book)
+                    )
+                    items.forEach { (mod, label, icon) ->
+                        val selected = activeModule == mod
+                        val modAccent = colors.accentFor(mod)
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { activeModule = mod },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = modAccent,
+                                selectedTextColor = modAccent,
+                                indicatorColor = modAccent.copy(alpha = 0.14f),
+                                unselectedIconColor = colors.textSecondary,
+                                unselectedTextColor = colors.textSecondary
+                            )
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (activeModule) {
+                    AppModule.TASKS -> TasksFeed(
+                        tasks = tasks,
+                        categories = allCategories.filter { it.module == AppModule.TASKS },
+                        selectedCatId = selectedTaskCatId,
+                        completedExpanded = completedExpanded,
+                        onToggleCompletedExpanded = { completedExpanded = !completedExpanded },
+                        onToggleTask = { task ->
+                            viewModel.toggleTask(task)
+                            if (!task.completed && task.recurrence != RecurrenceRule.NONE) {
+                                toast("Recurring task advanced (${task.recurrence.label})")
+                            }
+                        },
+                        onEditTask = { task ->
+                            editingTask = task
+                            showTaskSheet = true
+                        },
+                        onUncheckAll = {
+                            viewModel.uncheckCompletedTasks(selectedTaskCatId)
+                            toast("Items unchecked for next trip")
+                        },
+                        onClearCompleted = {
+                            viewModel.clearCompletedTasks(selectedTaskCatId)
+                            toast("Completed items cleared")
+                        }
+                    )
+
+                    AppModule.IDEAS -> IdeasFeed(
+                        ideas = ideas,
+                        categories = allCategories.filter { it.module == AppModule.IDEAS },
+                        selectedCatId = selectedIdeaCatId,
+                        showArchived = showArchivedIdeas,
+                        onToggleShowArchived = { showArchivedIdeas = !showArchivedIdeas },
+                        onOpenIdea = { viewingIdeaId = it.id }
+                    )
+
+                    AppModule.COMMONPLACE -> CommonplaceFeed(
+                        entries = commonplaceEntries,
+                        selectedCatId = selectedCpCatId,
+                        onOpenEntry = { viewingCpId = it.entry.id }
+                    )
+                }
+            }
+        }
+
+        // --- TASK ADD/EDIT BOTTOM SHEET ---
+        if (showTaskSheet) {
+            val taskCats = allCategories.filter { it.module == AppModule.TASKS }
+            TaskEditorSheet(
+                existing = editingTask,
+                categories = taskCats,
+                defaultCatId = selectedTaskCatId ?: taskCats.firstOrNull()?.id,
+                onDismiss = { showTaskSheet = false },
+                onSave = { task, keepOpen ->
+                    viewModel.saveTask(task)
+                    if (!keepOpen) showTaskSheet = false
+                    else toast("Added — keep typing")
+                },
+                onDelete = { task ->
+                    viewModel.deleteTask(task)
+                    showTaskSheet = false
+                    toast("Task deleted")
+                }
+            )
+        }
+
+        // --- NEW IDEA BOTTOM SHEET ---
+        if (showNewIdeaSheet) {
+            val ideaCats = allCategories.filter { it.module == AppModule.IDEAS }
+            NewIdeaSheet(
+                categories = ideaCats,
+                defaultCatId = selectedIdeaCatId ?: ideaCats.firstOrNull()?.id,
+                onDismiss = { showNewIdeaSheet = false },
+                onSave = { text, catId ->
+                    viewModel.saveIdea(IdeaEntity(text = text, categoryId = catId))
+                    showNewIdeaSheet = false
+                    toast("Idea captured")
+                }
+            )
+        }
+
+        // --- IDEA DETAIL FULL SCREEN ---
+        viewingIdeaId?.let { id ->
+            val idea = ideas.find { it.id == id }
+            if (idea != null) {
+                IdeaDetailScreen(
+                    idea = idea,
+                    categories = allCategories.filter { it.module == AppModule.IDEAS },
+                    onBack = { viewingIdeaId = null },
+                    onSave = { updated ->
+                        viewModel.saveIdea(updated)
+                        viewingIdeaId = null
+                        toast("Idea saved")
+                    },
+                    onToggleArchive = {
+                        viewModel.toggleArchiveIdea(idea)
+                        viewingIdeaId = null
+                        toast(if (idea.archived) "Idea restored" else "Idea archived")
+                    },
+                    onPromoteToTask = {
+                        viewModel.promoteIdeaToTask(idea)
+                        viewingIdeaId = null
+                        toast("Promoted to Tasks")
+                    },
+                    onDelete = {
+                        viewModel.deleteIdea(idea)
+                        viewingIdeaId = null
+                        toast("Idea deleted")
+                    }
+                )
+            }
+        }
+
+        // --- COMMONPLACE READER FULL SCREEN ---
+        viewingCpId?.let { id ->
+            val item = commonplaceEntries.find { it.entry.id == id }
+            if (item != null) {
+                CommonplaceReaderScreen(
+                    item = item,
+                    onBack = { viewingCpId = null },
+                    onCycleFont = {
+                        viewModel.cycleFontScale()
+                        toast("Text size: ${userPrefs.fontScale.next().fullLabel}")
+                    },
+                    onEdit = {
+                        viewingCpId = null
+                        editingCp = item
+                        showCpEditor = true
+                    },
+                    onDelete = {
+                        viewModel.deleteCommonplace(item.entry)
+                        viewingCpId = null
+                        toast("Passage removed")
+                    }
+                )
+            }
+        }
+
+        // --- COMMONPLACE EDITOR SHEET ---
+        if (showCpEditor) {
+            val cpCats = allCategories.filter { it.module == AppModule.COMMONPLACE }
+            CommonplaceEditorSheet(
+                existing = editingCp,
+                categories = cpCats,
+                defaultTagId = selectedCpCatId,
+                onDismiss = { showCpEditor = false },
+                onSave = { entry, tagIds ->
+                    viewModel.saveCommonplace(entry, tagIds)
+                    showCpEditor = false
+                    toast("Saved to Commonplace")
+                }
+            )
+        }
+
+        // --- GLOBAL SEARCH OVERLAY ---
+        if (showSearch) {
+            GlobalSearchScreen(
+                tasks = tasks,
+                ideas = ideas,
+                commonplace = commonplaceEntries,
+                onClose = { showSearch = false },
+                onSelectTask = {
+                    showSearch = false
+                    activeModule = AppModule.TASKS
+                    editingTask = it
+                    showTaskSheet = true
+                },
+                onSelectIdea = {
+                    showSearch = false
+                    activeModule = AppModule.IDEAS
+                    viewingIdeaId = it.id
+                },
+                onSelectCommonplace = {
+                    showSearch = false
+                    activeModule = AppModule.COMMONPLACE
+                    viewingCpId = it.entry.id
+                }
+            )
+        }
+
+        // --- SETTINGS & CUSTOMIZABLE CATEGORIES ---
+        if (showSettings) {
+            SettingsScreen(
+                userPrefs = userPrefs,
+                allCategories = allCategories,
+                initialModule = activeModule,
+                onBack = { showSettings = false },
+                onToggleDark = { viewModel.setDarkMode(it) },
+                onSetFontScale = { viewModel.setFontScale(it) },
+                onAddCategory = { mod, name, hex, shop ->
+                    viewModel.addCategory(mod, name, hex, shop)
+                    toast("Added \"$name\"")
+                },
+                onUpdateCategory = { viewModel.updateCategory(it) },
+                onDeleteCategory = {
+                    viewModel.deleteCategory(it)
+                    toast("Category removed")
+                }
+            )
+        }
+    }
+}
+
+/* ============================================================================
+   SHARED CHIPS & FORMATTERS
+   ============================================================================ */
+
+@Composable
+private fun CategoryFilterChip(
+    label: String,
+    colorHex: String?,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    Surface(
+        shape = CircleShape,
+        color = if (selected) accent.copy(alpha = 0.14f) else colors.bgSurface,
+        border = BorderStroke(1.dp, if (selected) accent else colors.border),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (colorHex != null) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(parseHexColor(colorHex))
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) accent else colors.textSecondary
+            )
+        }
+    }
+}
+
+private fun formatEpochDay(epochDay: Long?): Pair<String, Boolean>? {
+    if (epochDay == null) return null
+    val date = LocalDate.ofEpochDay(epochDay)
+    val today = LocalDate.now()
+    return when {
+        date.isEqual(today) -> "Today" to false
+        date.isEqual(today.plusDays(1)) -> "Tomorrow" to false
+        date.isEqual(today.minusDays(1)) -> "Yesterday" to true
+        date.isBefore(today) -> date.format(DateTimeFormatter.ofPattern("MMM d")) to true
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d")) to false
+    }
+}
+
+private fun formatTimestamp(millis: Long): String {
+    val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    return when {
+        date.isEqual(today) -> "Today"
+        date.isEqual(today.minusDays(1)) -> "Yesterday"
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d"))
+    }
+}
+
+/* ============================================================================
+   MODULE 1: TASKS FEED & EDITOR
+   ============================================================================ */
+
+@Composable
+private fun TasksFeed(
+    tasks: List<TaskEntity>,
+    categories: List<CategoryEntity>,
+    selectedCatId: Long?,
+    completedExpanded: Boolean,
+    onToggleCompletedExpanded: () -> Unit,
+    onToggleTask: (TaskEntity) -> Unit,
+    onEditTask: (TaskEntity) -> Unit,
+    onUncheckAll: () -> Unit,
+    onClearCompleted: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+    val catMap = remember(categories) { categories.associateBy { it.id } }
+    val activeCat = selectedCatId?.let { catMap[it] }
+    val isShopping = activeCat?.shoppingMode == true
+
+    val filtered = remember(tasks, selectedCatId) {
+        tasks.filter { selectedCatId == null || it.categoryId == selectedCatId }
+    }
+    val pending = remember(filtered) { filtered.filter { !it.completed } }
+    val completed = remember(filtered) { filtered.filter { it.completed } }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (isShopping) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accentTasks.copy(alpha = 0.13f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Shopping List Mode · Due dates hidden", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accentTasks)
+                    }
+                }
+            }
+        }
+
+        if (pending.isEmpty() && completed.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    Text("No tasks here yet. Tap + to add one.", color = colors.textMuted, fontSize = 14.sp)
+                }
+            }
+        } else {
+            if (pending.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border)
+                    ) {
+                        Column {
+                            pending.forEachIndexed { idx, task ->
+                                val cat = task.categoryId?.let { catMap[it] }
+                                TaskRowItem(
+                                    task = task,
+                                    cat = cat,
+                                    hideDue = isShopping || cat?.shoppingMode == true,
+                                    scale = scale,
+                                    onToggle = { onToggleTask(task) },
+                                    onClick = { onEditTask(task) }
+                                )
+                                if (idx < pending.lastIndex) {
+                                    HorizontalDivider(color = colors.border, thickness = 1.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (completed.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.clickable(onClick = onToggleCompletedExpanded),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (completedExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("Completed (${completed.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (isShopping) {
+                                Text(
+                                    "Uncheck All",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentTasks,
+                                    modifier = Modifier.clickable(onClick = onUncheckAll)
+                                )
+                            }
+                            Text(
+                                "Clear",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.danger,
+                                modifier = Modifier.clickable(onClick = onClearCompleted)
+                            )
+                        }
+                    }
+                }
+                if (completedExpanded) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.bgSurface,
+                            border = BorderStroke(1.dp, colors.border)
+                        ) {
+                            Column {
+                                completed.forEachIndexed { idx, task ->
+                                    val cat = task.categoryId?.let { catMap[it] }
+                                    TaskRowItem(
+                                        task = task,
+                                        cat = cat,
+                                        hideDue = isShopping || cat?.shoppingMode == true,
+                                        scale = scale,
+                                        onToggle = { onToggleTask(task) },
+                                        onClick = { onEditTask(task) }
+                                    )
+                                    if (idx < completed.lastIndex) {
+                                        HorizontalDivider(color = colors.border, thickness = 1.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskRowItem(
+    task: TaskEntity,
+    cat: CategoryEntity?,
+    hideDue: Boolean,
+    scale: Float,
+    onToggle: () -> Unit,
+    onClick: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val dueInfo = if (!hideDue) formatEpochDay(task.dueDateEpochDay) else null
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (task.completed) colors.accentTasks else Color.Transparent)
+                .border(1.8.dp, if (task.completed) colors.accentTasks else colors.textMuted, CircleShape)
+                .clickable(onClick = onToggle),
+            contentAlignment = Alignment.Center
+        ) {
+            if (task.completed) {
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
+
+        if (cat != null) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(parseHexColor(cat.colorHex))
+            )
+        }
+
+        Text(
+            text = task.title,
+            fontSize = (14.5 * scale).sp,
+            fontWeight = FontWeight.Medium,
+            color = if (task.completed) colors.textMuted else colors.textPrimary,
+            textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        if (!hideDue && task.recurrence != RecurrenceRule.NONE) {
+            Icon(
+                Icons.Rounded.Repeat,
+                contentDescription = task.recurrence.label,
+                tint = colors.accentTasks,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        if (dueInfo != null) {
+            Text(
+                text = dueInfo.first,
+                fontSize = (12 * scale).sp,
+                fontWeight = if (dueInfo.second) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (dueInfo.second) colors.danger else colors.textMuted
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TaskEditorSheet(
+    existing: TaskEntity?,
+    categories: List<CategoryEntity>,
+    defaultCatId: Long?,
+    onDismiss: () -> Unit,
+    onSave: (TaskEntity, Boolean) -> Unit,
+    onDelete: (TaskEntity) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var categoryId by remember { mutableStateOf(existing?.categoryId ?: defaultCatId) }
+    var dueDate by remember { mutableStateOf(existing?.dueDateEpochDay) }
+    var recurrence by remember { mutableStateOf(existing?.recurrence ?: RecurrenceRule.NONE) }
+    var notes by remember { mutableStateOf(existing?.notes ?: "") }
+
+    val selectedCat = categories.find { it.id == categoryId }
+    val isShopping = selectedCat?.shoppingMode == true
+    val today = remember { LocalDate.now().toEpochDay() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = if (existing != null) "Edit Task" else if (isShopping) "Add Grocery Item" else "New Task",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = { Text(if (isShopping) "e.g., Oat milk (Enter = rapid add)" else "What needs to get done?") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    if (title.isNotBlank()) {
+                        val entity = (existing ?: TaskEntity(title = title, categoryId = categoryId)).copy(
+                            title = title,
+                            categoryId = categoryId,
+                            dueDateEpochDay = if (isShopping) null else dueDate,
+                            recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                            notes = notes
+                        )
+                        val rapid = isShopping && existing == null
+                        onSave(entity, rapid)
+                        if (rapid) title = ""
+                    }
+                }),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    CategoryFilterChip(
+                        label = cat.name,
+                        colorHex = cat.colorHex,
+                        selected = categoryId == cat.id,
+                        accent = colors.accentTasks,
+                        onClick = { categoryId = cat.id }
+                    )
+                }
+            }
+
+            if (!isShopping) {
+                Text("Due Date", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val options = listOf(
+                        "No Date" to null,
+                        "Today" to today,
+                        "Tomorrow" to today + 1,
+                        "Next Week" to today + 7
+                    )
+                    options.forEach { (label, epoch) ->
+                        CategoryFilterChip(
+                            label = label,
+                            colorHex = null,
+                            selected = dueDate == epoch,
+                            accent = colors.accentTasks,
+                            onClick = { dueDate = epoch }
+                        )
+                    }
+                }
+
+                Text("Repeat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RecurrenceRule.entries.forEach { rule ->
+                        CategoryFilterChip(
+                            label = rule.label,
+                            colorHex = null,
+                            selected = recurrence == rule,
+                            accent = colors.accentTasks,
+                            onClick = { recurrence = rule }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes (optional)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                if (existing != null) {
+                    OutlinedButton(
+                        onClick = { onDelete(existing) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Delete")
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            val entity = (existing ?: TaskEntity(title = title, categoryId = categoryId)).copy(
+                                title = title,
+                                categoryId = categoryId,
+                                dueDateEpochDay = if (isShopping) null else dueDate,
+                                recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                                notes = notes
+                            )
+                            onSave(entity, false)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (existing != null) "Save Changes" else "Save Task")
+                }
+            }
+        }
+    }
+}
+
+/* ============================================================================
+   MODULE 2: IDEAS FEED, CAPTURE & DETAIL
+   ============================================================================ */
+
+@Composable
+private fun IdeasFeed(
+    ideas: List<IdeaEntity>,
+    categories: List<CategoryEntity>,
+    selectedCatId: Long?,
+    showArchived: Boolean,
+    onToggleShowArchived: () -> Unit,
+    onOpenIdea: (IdeaEntity) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+    val catMap = remember(categories) { categories.associateBy { it.id } }
+    val archivedCount = remember(ideas) { ideas.count { it.archived } }
+    val filtered = remember(ideas, selectedCatId, showArchived) {
+        ideas.filter { it.archived == showArchived && (selectedCatId == null || it.categoryId == selectedCatId) }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (archivedCount > 0 || showArchived) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (showArchived) "Archived Ideas" else "Active Ideas",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        if (showArchived) "Back to Active" else "Archived ($archivedCount)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accentIdeas,
+                        modifier = Modifier.clickable(onClick = onToggleShowArchived)
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (showArchived) "No archived ideas." else "No ideas here yet. Tap + to capture one.",
+                        color = colors.textMuted,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        } else {
+            items(filtered, key = { it.id }) { idea ->
+                val cat = idea.categoryId?.let { catMap[it] }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenIdea(idea) }
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = idea.text,
+                            fontSize = (14.5 * scale).sp,
+                            lineHeight = (21 * scale).sp,
+                            color = colors.textPrimary,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (cat != null) {
+                                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
+                                    Text(cat.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.textSecondary)
+                                }
+                            }
+                            Text(formatTimestamp(idea.createdAt), fontSize = 12.sp, color = colors.textMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewIdeaSheet(
+    categories: List<CategoryEntity>,
+    defaultCatId: Long?,
+    onDismiss: () -> Unit,
+    onSave: (String, Long?) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var text by remember { mutableStateOf("") }
+    var catId by remember { mutableStateOf(defaultCatId) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Capture Idea", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("Jot down a thought…") },
+                minLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    CategoryFilterChip(
+                        label = cat.name,
+                        colorHex = cat.colorHex,
+                        selected = catId == cat.id,
+                        accent = colors.accentIdeas,
+                        onClick = { catId = cat.id }
+                    )
+                }
+            }
+            Button(
+                onClick = { if (text.isNotBlank()) onSave(text, catId) },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Save Idea")
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdeaDetailScreen(
+    idea: IdeaEntity,
+    categories: List<CategoryEntity>,
+    onBack: () -> Unit,
+    onSave: (IdeaEntity) -> Unit,
+    onToggleArchive: () -> Unit,
+    onPromoteToTask: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var text by remember(idea.id) { mutableStateOf(idea.text) }
+    var catId by remember(idea.id) { mutableStateOf(idea.categoryId) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                }
+                Text("Idea", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = colors.textPrimary)
+                TextButton(onClick = { onSave(idea.copy(text = text, categoryId = catId)) }) {
+                    Text("Save", color = colors.accentIdeas, fontWeight = FontWeight.Bold)
+                }
+            }
+            HorizontalDivider(color = colors.border)
+
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    minLines = 7,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+
+                Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEach { cat ->
+                        CategoryFilterChip(
+                            label = cat.name,
+                            colorHex = cat.colorHex,
+                            selected = catId == cat.id,
+                            accent = colors.accentIdeas,
+                            onClick = { catId = cat.id }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onToggleArchive,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (idea.archived) "Restore" else "Archive")
+                    }
+                    Button(
+                        onClick = onPromoteToTask,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Text("Promote to Task")
+                    }
+                }
+
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text("Delete Idea")
+                }
+            }
+        }
+    }
+}
+
+/* ============================================================================
+   MODULE 3: COMMONPLACE FEED, READER & EDITOR
+   ============================================================================ */
+
+@Composable
+private fun CommonplaceFeed(
+    entries: List<CommonplaceEntryWithTags>,
+    selectedCatId: Long?,
+    onOpenEntry: (CommonplaceEntryWithTags) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+    val filtered = remember(entries, selectedCatId) {
+        entries.filter { item -> selectedCatId == null || item.tags.any { it.id == selectedCatId } }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (filtered.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    Text("No passages in this theme yet. Tap + to add one.", color = colors.textMuted, fontSize = 14.sp)
+                }
+            }
+        } else {
+            items(filtered, key = { it.entry.id }) { item ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenEntry(item) }
+                ) {
+                    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .fillMaxHeight()
+                                .background(colors.accentCommonplace)
+                        )
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = item.entry.text,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = (16 * scale).sp,
+                                lineHeight = (25 * scale).sp,
+                                color = colors.textPrimary,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("— ")
+                                    append(item.entry.author)
+                                    if (item.entry.source.isNotBlank()) {
+                                        append(", ")
+                                        append(item.entry.source)
+                                    }
+                                },
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = (13.5 * scale).sp,
+                                color = colors.textSecondary
+                            )
+                            if (item.tags.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item.tags.forEach { tag ->
+                                        Surface(shape = CircleShape, color = colors.bgSurfaceAlt) {
+                                            Text(
+                                                tag.name,
+                                                fontSize = 11.sp,
+                                                color = colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommonplaceReaderScreen(
+    item: CommonplaceEntryWithTags,
+    onBack: () -> Unit,
+    onCycleFont: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                }
+                Row {
+                    TextButton(onClick = onCycleFont) {
+                        Text("Aa", fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    }
+                    IconButton(onClick = onEdit) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = colors.textSecondary)
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = colors.danger)
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.border)
+
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Text(
+                    text = item.entry.text,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = (19 * scale).sp,
+                    lineHeight = (30 * scale).sp,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = buildString {
+                        append("— ")
+                        append(item.entry.author)
+                        if (item.entry.source.isNotBlank()) {
+                            append(", ")
+                            append(item.entry.source)
+                        }
+                    },
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = (15 * scale).sp,
+                    color = colors.textSecondary
+                )
+                if (item.tags.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item.tags.forEach { tag ->
+                            Surface(shape = CircleShape, color = colors.bgSurfaceAlt) {
+                                Text(
+                                    tag.name,
+                                    fontSize = 12.sp,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (item.entry.marginalia.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "WHY THIS MATTERED",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.accentCommonplace
+                            )
+                            Text(
+                                item.entry.marginalia,
+                                fontSize = (13.5 * scale).sp,
+                                lineHeight = (20 * scale).sp,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommonplaceEditorSheet(
+    existing: CommonplaceEntryWithTags?,
+    categories: List<CategoryEntity>,
+    defaultTagId: Long?,
+    onDismiss: () -> Unit,
+    onSave: (CommonplaceEntryEntity, List<Long>) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var text by remember { mutableStateOf(existing?.entry?.text ?: "") }
+    var isPoem by remember { mutableStateOf(existing?.entry?.isPoem ?: false) }
+    var author by remember { mutableStateOf(existing?.entry?.author ?: "") }
+    var source by remember { mutableStateOf(existing?.entry?.source ?: "") }
+    var marginalia by remember { mutableStateOf(existing?.entry?.marginalia ?: "") }
+    var selectedTags by remember {
+        mutableStateOf(
+            existing?.tags?.map { it.id }?.toSet()
+                ?: setOfNotNull(defaultTagId)
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                if (existing != null) "Edit Passage" else "Add Passage or Poem",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Passage / Poem") },
+                minLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Poem (preserve exact line breaks)", fontSize = 13.sp, color = colors.textPrimary)
+                Switch(checked = isPoem, onCheckedChange = { isPoem = it })
+            }
+            OutlinedTextField(
+                value = author,
+                onValueChange = { author = it },
+                label = { Text("Author") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            OutlinedTextField(
+                value = source,
+                onValueChange = { source = it },
+                label = { Text("Source / Page") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            OutlinedTextField(
+                value = marginalia,
+                onValueChange = { marginalia = it },
+                label = { Text("Why This Mattered (optional)") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Text("Themes (multi-select)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    val sel = selectedTags.contains(cat.id)
+                    CategoryFilterChip(
+                        label = cat.name,
+                        colorHex = cat.colorHex,
+                        selected = sel,
+                        accent = colors.accentCommonplace,
+                        onClick = {
+                            selectedTags = if (sel) selectedTags - cat.id else selectedTags + cat.id
+                        }
+                    )
+                }
+            }
+            Button(
+                onClick = {
+                    if (text.isNotBlank()) {
+                        val base = existing?.entry ?: CommonplaceEntryEntity(text = text)
+                        onSave(
+                            base.copy(
+                                text = text,
+                                isPoem = isPoem,
+                                author = author,
+                                source = source,
+                                marginalia = marginalia
+                            ),
+                            selectedTags.toList()
+                        )
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Save to Commonplace")
+            }
+        }
+    }
+}
+
+/* ============================================================================
+   GLOBAL SEARCH & SETTINGS / CATEGORY MANAGER
+   ============================================================================ */
+
+@Composable
+private fun GlobalSearchScreen(
+    tasks: List<TaskEntity>,
+    ideas: List<IdeaEntity>,
+    commonplace: List<CommonplaceEntryWithTags>,
+    onClose: () -> Unit,
+    onSelectTask: (TaskEntity) -> Unit,
+    onSelectIdea: (IdeaEntity) -> Unit,
+    onSelectCommonplace: (CommonplaceEntryWithTags) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var query by remember { mutableStateOf("") }
+    val q = query.trim().lowercase()
+
+    val matchedTasks = remember(tasks, q) {
+        if (q.isEmpty()) emptyList() else tasks.filter { it.title.lowercase().contains(q) || it.notes.lowercase().contains(q) }
+    }
+    val matchedIdeas = remember(ideas, q) {
+        if (q.isEmpty()) emptyList() else ideas.filter { it.text.lowercase().contains(q) }
+    }
+    val matchedCp = remember(commonplace, q) {
+        if (q.isEmpty()) emptyList() else commonplace.filter {
+            it.entry.text.lowercase().contains(q) ||
+                it.entry.author.lowercase().contains(q) ||
+                it.entry.source.lowercase().contains(q) ||
+                it.entry.marginalia.lowercase().contains(q)
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close", tint = colors.textPrimary)
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search Tasks, Ideas & Commonplace…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+            HorizontalDivider(color = colors.border)
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (q.isEmpty()) {
+                    item { Text("Type to search across all three modules.", color = colors.textMuted, fontSize = 14.sp) }
+                } else if (matchedTasks.isEmpty() && matchedIdeas.isEmpty() && matchedCp.isEmpty()) {
+                    item { Text("No matches for \"$query\".", color = colors.textMuted, fontSize = 14.sp) }
+                } else {
+                    if (matchedTasks.isNotEmpty()) {
+                        item { Text("TASKS (${matchedTasks.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted) }
+                        items(matchedTasks) { t ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.bgSurface,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth().clickable { onSelectTask(t) }
+                            ) {
+                                Text(t.title, modifier = Modifier.padding(14.dp), color = colors.textPrimary)
+                            }
+                        }
+                    }
+                    if (matchedIdeas.isNotEmpty()) {
+                        item { Text("IDEAS (${matchedIdeas.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted, modifier = Modifier.padding(top = 8.dp)) }
+                        items(matchedIdeas) { i ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.bgSurface,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth().clickable { onSelectIdea(i) }
+                            ) {
+                                Text(i.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(14.dp), color = colors.textPrimary)
+                            }
+                        }
+                    }
+                    if (matchedCp.isNotEmpty()) {
+                        item { Text("COMMONPLACE (${matchedCp.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted, modifier = Modifier.padding(top = 8.dp)) }
+                        items(matchedCp) { c ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.bgSurface,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth().clickable { onSelectCommonplace(c) }
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(c.entry.text, fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis, color = colors.textPrimary)
+                                    Text("— ${c.entry.author}", fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic, fontSize = 12.sp, color = colors.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    userPrefs: UserPrefs,
+    allCategories: List<CategoryEntity>,
+    initialModule: AppModule,
+    onBack: () -> Unit,
+    onToggleDark: (Boolean) -> Unit,
+    onSetFontScale: (FontScaleOption) -> Unit,
+    onAddCategory: (AppModule, String, String, Boolean) -> Unit,
+    onUpdateCategory: (CategoryEntity) -> Unit,
+    onDeleteCategory: (CategoryEntity) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var selectedMod by remember { mutableStateOf(initialModule) }
+    var newCatName by remember { mutableStateOf("") }
+    var newCatColor by remember { mutableStateOf(CuratedPalette.first().second) }
+    var newCatShopping by remember { mutableStateOf(false) }
+
+    val modCats = remember(allCategories, selectedMod) { allCategories.filter { it.module == selectedMod } }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                }
+                Text("Settings & Categories", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = colors.textPrimary)
+            }
+            HorizontalDivider(color = colors.border)
+
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                // Appearance Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("Appearance", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Dark Mode (Soft OLED)", fontSize = 14.sp, color = colors.textPrimary)
+                            Switch(checked = userPrefs.darkMode, onCheckedChange = onToggleDark)
+                        }
+
+                        Text("Text Size (${userPrefs.fontScale.fullLabel})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FontScaleOption.entries.forEach { opt ->
+                                val active = userPrefs.fontScale == opt
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (active) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                    border = BorderStroke(1.dp, if (active) colors.accentTasks else colors.border),
+                                    modifier = Modifier.weight(1f).clickable { onSetFontScale(opt) }
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                        Text(opt.shortLabel, fontWeight = FontWeight.Bold, color = if (active) colors.accentTasks else colors.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Customizable Categories Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Customizable Categories", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            AppModule.entries.forEach { mod ->
+                                val active = selectedMod == mod
+                                val label = when (mod) {
+                                    AppModule.TASKS -> "Tasks"
+                                    AppModule.IDEAS -> "Ideas"
+                                    AppModule.COMMONPLACE -> "Commonplace"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (active) colors.accentFor(mod).copy(alpha = 0.15f) else colors.bgSurfaceAlt,
+                                    modifier = Modifier.weight(1f).clickable { selectedMod = mod }
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (active) colors.accentFor(mod) else colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        modCats.forEach { cat ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.bgSurfaceAlt)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(modifier = Modifier.size(11.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
+                                Text(cat.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                                if (selectedMod == AppModule.TASKS) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (cat.shoppingMode) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurface,
+                                        modifier = Modifier.clickable { onUpdateCategory(cat.copy(shoppingMode = !cat.shoppingMode)) }
+                                    ) {
+                                        Text(
+                                            if (cat.shoppingMode) "Shopping" else "Standard",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (cat.shoppingMode) colors.accentTasks else colors.textMuted,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                if (modCats.size > 1) {
+                                    IconButton(onClick = { onDeleteCategory(cat) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Delete", tint = colors.danger, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = colors.border)
+                        Text("Add New Category", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        OutlinedTextField(
+                            value = newCatName,
+                            onValueChange = { newCatName = it },
+                            placeholder = { Text("Category name…") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CuratedPalette.forEach { (_, hex) ->
+                                val selected = newCatColor == hex
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(parseHexColor(hex))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 0.dp,
+                                            color = if (selected) colors.textPrimary else Color.Transparent,
+                                            shape = CircleShape
+                                        )
+                                        .clickable { newCatColor = hex }
+                                )
+                            }
+                        }
+                        if (selectedMod == AppModule.TASKS) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Shopping List Mode", fontSize = 13.sp, color = colors.textPrimary)
+                                Switch(checked = newCatShopping, onCheckedChange = { newCatShopping = it })
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (newCatName.isNotBlank()) {
+                                    onAddCategory(selectedMod, newCatName, newCatColor, newCatShopping)
+                                    newCatName = ""
+                                    newCatShopping = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentFor(selectedMod)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Add Category")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -15,6 +15,6 @@
 *.keystore
 keystore.properties
 
-# On-device Whisper models (too large for Git; keep locally or fetch in CI)
+# On-device Whisper models (Phase 2 — too large for Git)
 app/src/main/assets/models/*.bin
 app/src/main/assets/models/*.onnx
