@@ -39,6 +39,7 @@ FILES[".gitignore"] = r"""# Android / Gradle build outputs
 *.jks
 *.keystore
 keystore.properties
+app/locus-release.jks
 
 # On-device Whisper models (Phase 2 — too large for Git)
 app/src/main/assets/models/*.bin
@@ -72,6 +73,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Decode Release Keystore (if configured in GitHub Secrets)
+        env:
+          LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$LOCUS_KEYSTORE_BASE64" ]; then
+            echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
+          fi
+
       - name: Download Sherpa-ONNX Android AAR
         run: |
           mkdir -p app/libs
@@ -80,12 +89,33 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
-      - name: Upload APK Artifact
+      - name: Build Signed Release APK (if keystore secret present)
+        env:
+          LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
+          LOCUS_KEYSTORE_PASSWORD: ${{ secrets.LOCUS_KEYSTORE_PASSWORD }}
+          LOCUS_KEY_ALIAS: ${{ secrets.LOCUS_KEY_ALIAS }}
+          LOCUS_KEY_PASSWORD: ${{ secrets.LOCUS_KEY_PASSWORD }}
+        run: |
+          if [ -n "$LOCUS_KEYSTORE_BASE64" ] && [ -n "$LOCUS_KEYSTORE_PASSWORD" ] && [ -n "$LOCUS_KEY_ALIAS" ] && [ -n "$LOCUS_KEY_PASSWORD" ]; then
+            gradle assembleRelease
+          else
+            echo "Release keystore secrets not set yet; skipping signed release build."
+          fi
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: locus-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+      - name: Upload Signed Release APK Artifact (if built)
+        if: env.LOCUS_KEYSTORE_BASE64 != '' && env.LOCUS_KEYSTORE_PASSWORD != '' && env.LOCUS_KEY_ALIAS != '' && env.LOCUS_KEY_PASSWORD != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: locus-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
 """
 
 # ==============================================================================
@@ -141,13 +171,29 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.5"
+        versionCode = 4
+        versionName = "0.3.0"
+    }
+
+    signingConfigs {
+        val releaseStoreFile = rootProject.file("app/locus-release.jks")
+        val storePass = System.getenv("LOCUS_KEYSTORE_PASSWORD")
+        val keyAliasEnv = System.getenv("LOCUS_KEY_ALIAS")
+        val keyPass = System.getenv("LOCUS_KEY_PASSWORD")
+        if (releaseStoreFile.exists() && !storePass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = storePass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -193,6 +239,9 @@ dependencies {
 
     // DataStore Preferences (Theme & Font Scaling)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // WorkManager (Weekly Auto-Backup)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
@@ -472,6 +521,9 @@ interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
     fun observeAll(): Flow<List<CategoryEntity>>
 
+    @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
+    suspend fun getAllSnapshot(): List<CategoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(category: CategoryEntity): Long
 
@@ -489,6 +541,9 @@ interface CategoryDao {
 interface TaskDao {
     @Query("SELECT * FROM tasks ORDER BY completed ASC, CASE WHEN dueDateEpochDay IS NULL THEN 1 ELSE 0 END, dueDateEpochDay ASC, createdAt DESC")
     fun observeAll(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks ORDER BY createdAt ASC")
+    suspend fun getAllSnapshot(): List<TaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: TaskEntity): Long
@@ -524,6 +579,9 @@ interface IdeaDao {
     @Query("SELECT * FROM ideas ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<IdeaEntity>>
 
+    @Query("SELECT * FROM ideas ORDER BY createdAt ASC")
+    suspend fun getAllSnapshot(): List<IdeaEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(idea: IdeaEntity): Long
 
@@ -536,6 +594,10 @@ interface CommonplaceDao {
     @Transaction
     @Query("SELECT * FROM commonplace_entries ORDER BY createdAt DESC")
     fun observeAllWithTags(): Flow<List<CommonplaceEntryWithTags>>
+
+    @Transaction
+    @Query("SELECT * FROM commonplace_entries ORDER BY createdAt ASC")
+    suspend fun getAllWithTagsSnapshot(): List<CommonplaceEntryWithTags>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEntry(entry: CommonplaceEntryEntity): Long
@@ -690,18 +752,33 @@ enum class FontScaleOption(val shortLabel: String, val fullLabel: String, val mu
 
 data class UserPrefs(
     val darkMode: Boolean = false,
-    val fontScale: FontScaleOption = FontScaleOption.MEDIUM
+    val fontScale: FontScaleOption = FontScaleOption.MEDIUM,
+    val backupFolderUri: String? = null,
+    val weeklyAutoBackup: Boolean = false,
+    val lastBackupEpochMs: Long? = null
 )
 
 class LocusPreferences(private val context: Context) {
     private val KEY_DARK_MODE = booleanPreferencesKey("dark_mode")
     private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
+    private val KEY_BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
+    private val KEY_WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
+    private val KEY_LAST_BACKUP_MS = androidx.datastore.preferences.core.longPreferencesKey("last_backup_ms")
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
         val dark = prefs[KEY_DARK_MODE] ?: false
         val scaleName = prefs[KEY_FONT_SCALE] ?: FontScaleOption.MEDIUM.name
         val scale = runCatching { FontScaleOption.valueOf(scaleName) }.getOrDefault(FontScaleOption.MEDIUM)
-        UserPrefs(darkMode = dark, fontScale = scale)
+        val folderUri = prefs[KEY_BACKUP_FOLDER_URI]
+        val autoBackup = prefs[KEY_WEEKLY_AUTO_BACKUP] ?: false
+        val lastBackup = prefs[KEY_LAST_BACKUP_MS]
+        UserPrefs(
+            darkMode = dark,
+            fontScale = scale,
+            backupFolderUri = folderUri,
+            weeklyAutoBackup = autoBackup,
+            lastBackupEpochMs = lastBackup
+        )
     }
 
     suspend fun setDarkMode(enabled: Boolean) {
@@ -710,6 +787,378 @@ class LocusPreferences(private val context: Context) {
 
     suspend fun setFontScale(option: FontScaleOption) {
         context.dataStore.edit { it[KEY_FONT_SCALE] = option.name }
+    }
+
+    suspend fun setBackupFolderUri(uriString: String?) {
+        context.dataStore.edit {
+            if (uriString.isNullOrBlank()) it.remove(KEY_BACKUP_FOLDER_URI)
+            else it[KEY_BACKUP_FOLDER_URI] = uriString
+        }
+    }
+
+    suspend fun setWeeklyAutoBackup(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_WEEKLY_AUTO_BACKUP] = enabled }
+    }
+
+    suspend fun setLastBackupEpochMs(epochMs: Long) {
+        context.dataStore.edit { it[KEY_LAST_BACKUP_MS] = epochMs }
+    }
+}
+"""
+
+# ==============================================================================
+# 4A2. JSON & MARKDOWN BACKUP + RESTORE + WEEKLY WORKER
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/data/backup/BackupManager.kt"] = r"""package com.locus.app.data.backup
+
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import com.locus.app.data.local.*
+import com.locus.app.data.preferences.LocusPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+
+class BackupManager(private val context: Context) {
+
+    private val db = LocusDatabase.getInstance(context)
+    private val prefs = LocusPreferences(context)
+
+    suspend fun buildJsonBackup(): String = withContext(Dispatchers.IO) {
+        val categories = db.categoryDao().getAllSnapshot()
+        val tasks = db.taskDao().getAllSnapshot()
+        val ideas = db.ideaDao().getAllSnapshot()
+        val commonplace = db.commonplaceDao().getAllWithTagsSnapshot()
+
+        val root = JSONObject().apply {
+            put("app", "Locus")
+            put("schemaVersion", 1)
+            put("exportedAtEpochMs", System.currentTimeMillis())
+
+            put("categories", JSONArray().apply {
+                categories.forEach { c ->
+                    put(JSONObject().apply {
+                        put("id", c.id)
+                        put("module", c.module.name)
+                        put("name", c.name)
+                        put("colorHex", c.colorHex)
+                        put("shoppingMode", c.shoppingMode)
+                        put("sortOrder", c.sortOrder)
+                    })
+                }
+            })
+
+            put("tasks", JSONArray().apply {
+                tasks.forEach { t ->
+                    put(JSONObject().apply {
+                        put("id", t.id)
+                        put("title", t.title)
+                        put("categoryId", t.categoryId ?: JSONObject.NULL)
+                        put("dueDateEpochDay", t.dueDateEpochDay ?: JSONObject.NULL)
+                        put("recurrence", t.recurrence.name)
+                        put("completed", t.completed)
+                        put("notes", t.notes)
+                        put("createdAt", t.createdAt)
+                    })
+                }
+            })
+
+            put("ideas", JSONArray().apply {
+                ideas.forEach { i ->
+                    put(JSONObject().apply {
+                        put("id", i.id)
+                        put("text", i.text)
+                        put("categoryId", i.categoryId ?: JSONObject.NULL)
+                        put("audioFilePath", i.audioFilePath ?: JSONObject.NULL)
+                        put("audioDurationSec", i.audioDurationSec ?: JSONObject.NULL)
+                        put("transcriptionStatus", i.transcriptionStatus.name)
+                        put("archived", i.archived)
+                        put("createdAt", i.createdAt)
+                    })
+                }
+            })
+
+            put("commonplace", JSONArray().apply {
+                commonplace.forEach { item ->
+                    val e = item.entry
+                    put(JSONObject().apply {
+                        put("id", e.id)
+                        put("text", e.text)
+                        put("isPoem", e.isPoem)
+                        put("author", e.author)
+                        put("source", e.source)
+                        put("marginalia", e.marginalia)
+                        put("createdAt", e.createdAt)
+                        put("tagCategoryNames", JSONArray(item.tags.map { it.name }))
+                    })
+                }
+            })
+        }
+        root.toString(2)
+    }
+
+    suspend fun buildMarkdownExport(): String = withContext(Dispatchers.IO) {
+        val categories = db.categoryDao().getAllSnapshot()
+        val catById = categories.associateBy { it.id }
+        val tasks = db.taskDao().getAllSnapshot()
+        val ideas = db.ideaDao().getAllSnapshot().filter { !it.archived }
+        val commonplace = db.commonplaceDao().getAllWithTagsSnapshot()
+
+        val dateLabel = DateTimeFormatter.ofPattern("MMM d, yyyy")
+            .withZone(ZoneId.systemDefault())
+            .format(Instant.now())
+
+        buildString {
+            appendLine("# Locus Export")
+            appendLine("_Exported $dateLabel_")
+            appendLine()
+
+            appendLine("## Tasks")
+            if (tasks.isEmpty()) {
+                appendLine("_No tasks_")
+            } else {
+                tasks.forEach { t ->
+                    val mark = if (t.completed) "x" else " "
+                    val catName = t.categoryId?.let { catById[it]?.name } ?: "Uncategorized"
+                    appendLine("- [$mark] ${t.title} _($catName)_")
+                    if (t.notes.isNotBlank()) {
+                        appendLine("  - ${t.notes.replace("\n", " ")}")
+                    }
+                }
+            }
+            appendLine()
+
+            appendLine("## Ideas")
+            if (ideas.isEmpty()) {
+                appendLine("_No active ideas_")
+            } else {
+                ideas.forEach { i ->
+                    val catName = i.categoryId?.let { catById[it]?.name } ?: "Inbox"
+                    appendLine("- **$catName:** ${i.text.replace("\n", " ")}")
+                }
+            }
+            appendLine()
+
+            appendLine("## Commonplace Book")
+            if (commonplace.isEmpty()) {
+                appendLine("_No passages yet_")
+            } else {
+                commonplace.forEach { item ->
+                    val e = item.entry
+                    e.text.lines().forEach { line -> appendLine("> $line") }
+                    val sourcePart = if (e.source.isNotBlank()) ", ${e.source}" else ""
+                    appendLine("> — *${e.author}$sourcePart*")
+                    if (e.marginalia.isNotBlank()) {
+                        appendLine()
+                        appendLine("_Why this mattered:_ ${e.marginalia}")
+                    }
+                    if (item.tags.isNotEmpty()) {
+                        appendLine()
+                        appendLine("Tags: ${item.tags.joinToString(", ") { it.name }}")
+                    }
+                    appendLine()
+                    appendLine("---")
+                    appendLine()
+                }
+            }
+        }
+    }
+
+    suspend fun writeStringToUri(uri: Uri, content: String) = withContext(Dispatchers.IO) {
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+            out.flush()
+        } ?: throw IllegalStateException("Could not open destination file")
+    }
+
+    suspend fun readStringFromUri(uri: Uri): String = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            input.readBytes().toString(Charsets.UTF_8)
+        } ?: throw IllegalStateException("Could not read backup file")
+    }
+
+    /**
+     * Merges/restores a previously exported locus-backup.json without crashing on missing fields.
+     */
+    suspend fun restoreFromJson(jsonText: String): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
+        val root = JSONObject(jsonText)
+        val catDao = db.categoryDao()
+        val taskDao = db.taskDao()
+        val ideaDao = db.ideaDao()
+        val cpDao = db.commonplaceDao()
+
+        val existingCats = catDao.getAllSnapshot()
+        val catLookup = existingCats.associateBy { "${it.module.name}:${it.name.lowercase()}" }.toMutableMap()
+
+        val catsArr = root.optJSONArray("categories") ?: JSONArray()
+        for (i in 0 until catsArr.length()) {
+            val obj = catsArr.optJSONObject(i) ?: continue
+            val mod = runCatching { AppModule.valueOf(obj.optString("module")) }.getOrNull() ?: continue
+            val name = obj.optString("name").trim()
+            if (name.isEmpty()) continue
+            val key = "${mod.name}:${name.lowercase()}"
+            if (!catLookup.containsKey(key)) {
+                val colorHex = obj.optString("colorHex", "#5A7D6C")
+                val shopping = obj.optBoolean("shoppingMode", false)
+                val order = obj.optInt("sortOrder", i)
+                val insertedId = catDao.insert(
+                    CategoryEntity(module = mod, name = name, colorHex = colorHex, shoppingMode = shopping, sortOrder = order)
+                )
+                catLookup[key] = CategoryEntity(id = insertedId, module = mod, name = name, colorHex = colorHex, shoppingMode = shopping, sortOrder = order)
+            }
+        }
+
+        val defaultTaskCat = catLookup.values.firstOrNull { it.module == AppModule.TASKS }?.id
+        val defaultIdeaCat = catLookup.values.firstOrNull { it.module == AppModule.IDEAS }?.id
+        val defaultCpCat = catLookup.values.firstOrNull { it.module == AppModule.COMMONPLACE }?.id
+
+        var restoredTasks = 0
+        val tasksArr = root.optJSONArray("tasks") ?: JSONArray()
+        for (i in 0 until tasksArr.length()) {
+            val obj = tasksArr.optJSONObject(i) ?: continue
+            val title = obj.optString("title").trim()
+            if (title.isEmpty()) continue
+            val rec = runCatching { RecurrenceRule.valueOf(obj.optString("recurrence")) }.getOrDefault(RecurrenceRule.NONE)
+            val dueVal = if (obj.isNull("dueDateEpochDay")) null else obj.optLong("dueDateEpochDay")
+            taskDao.upsert(
+                TaskEntity(
+                    title = title,
+                    categoryId = defaultTaskCat,
+                    dueDateEpochDay = dueVal,
+                    recurrence = rec,
+                    completed = obj.optBoolean("completed", false),
+                    notes = obj.optString("notes", ""),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+            restoredTasks++
+        }
+
+        var restoredIdeas = 0
+        val ideasArr = root.optJSONArray("ideas") ?: JSONArray()
+        for (i in 0 until ideasArr.length()) {
+            val obj = ideasArr.optJSONObject(i) ?: continue
+            val text = obj.optString("text").trim()
+            if (text.isEmpty()) continue
+            val status = runCatching { TranscriptionStatus.valueOf(obj.optString("transcriptionStatus")) }.getOrDefault(TranscriptionStatus.NONE)
+            val durVal = if (obj.isNull("audioDurationSec")) null else obj.optInt("audioDurationSec")
+            ideaDao.upsert(
+                IdeaEntity(
+                    text = text,
+                    categoryId = defaultIdeaCat,
+                    audioFilePath = null,
+                    audioDurationSec = durVal,
+                    transcriptionStatus = if (status == TranscriptionStatus.PENDING) TranscriptionStatus.NONE else status,
+                    archived = obj.optBoolean("archived", false),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+            restoredIdeas++
+        }
+
+        var restoredCp = 0
+        val cpArr = root.optJSONArray("commonplace") ?: JSONArray()
+        for (i in 0 until cpArr.length()) {
+            val obj = cpArr.optJSONObject(i) ?: continue
+            val text = obj.optString("text")
+            if (text.isBlank()) continue
+            val tagIds = mutableListOf<Long>()
+            val tagsArr = obj.optJSONArray("tagCategoryNames") ?: JSONArray()
+            for (t in 0 until tagsArr.length()) {
+                val tagName = tagsArr.optString(t).trim().lowercase()
+                catLookup["${AppModule.COMMONPLACE.name}:$tagName"]?.let { tagIds.add(it.id) }
+            }
+            if (tagIds.isEmpty() && defaultCpCat != null) tagIds.add(defaultCpCat)
+
+            cpDao.saveEntryWithTags(
+                CommonplaceEntryEntity(
+                    text = text,
+                    isPoem = obj.optBoolean("isPoem", false),
+                    author = obj.optString("author", "Unknown"),
+                    source = obj.optString("source", ""),
+                    marginalia = obj.optString("marginalia", ""),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                ),
+                tagIds
+            )
+            restoredCp++
+        }
+
+        Triple(restoredTasks, restoredIdeas, restoredCp)
+    }
+
+    /**
+     * Writes both locus-backup.json and locus-export.md into the user-selected SAF folder.
+     */
+    suspend fun runFolderBackupNow(folderUri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val tree = DocumentFile.fromTreeUri(context, folderUri) ?: return@withContext false
+        if (!tree.canWrite()) return@withContext false
+
+        val jsonText = buildJsonBackup()
+        val mdText = buildMarkdownExport()
+
+        val jsonFile = tree.findFile("locus-backup.json")
+            ?: tree.createFile("application/json", "locus-backup.json")
+            ?: return@withContext false
+        writeStringToUri(jsonFile.uri, jsonText)
+
+        val mdFile = tree.findFile("locus-export.md")
+            ?: tree.createFile("text/markdown", "locus-export.md")
+            ?: return@withContext false
+        writeStringToUri(mdFile.uri, mdText)
+
+        prefs.setLastBackupEpochMs(System.currentTimeMillis())
+        true
+    }
+
+    fun syncWeeklyAutoBackupSchedule(enabled: Boolean, folderUriString: String?) {
+        val wm = WorkManager.getInstance(context)
+        val workName = "locus_weekly_auto_backup"
+        if (!enabled || folderUriString.isNullOrBlank()) {
+            wm.cancelUniqueWork(workName)
+            return
+        }
+        val constraints = Constraints.Builder()
+            .setRequiresBatteryNotLow(true)
+            .build()
+        val request = PeriodicWorkRequestBuilder<WeeklyBackupWorker>(7, TimeUnit.DAYS)
+            .setConstraints(constraints)
+            .build()
+        wm.enqueueUniquePeriodicWork(workName, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+}
+
+class WeeklyBackupWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : Worker(appContext, params) {
+    override fun doWork(): Result {
+        return runBlocking {
+            val prefs = LocusPreferences(applicationContext).userPrefs.first()
+            val uriStr = prefs.backupFolderUri
+            if (!prefs.weeklyAutoBackup || uriStr.isNullOrBlank()) {
+                return@runBlocking Result.success()
+            }
+            val ok = runCatching {
+                BackupManager(applicationContext).runFolderBackupNow(Uri.parse(uriStr))
+            }.getOrDefault(false)
+            if (ok) Result.success() else Result.retry()
+        }
     }
 }
 """
@@ -831,6 +1280,7 @@ class WavAudioRecorder(private val context: Context) {
 
         val durationSec = maxOf(1, ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt())
         val file = outputFile
+        outputFile = null
         return if (file != null && file.exists() && file.length() > 44) {
             file.absolutePath to durationSec
         } else {
@@ -1370,6 +1820,7 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = LocusDatabase.getInstance(application)
     private val prefs = LocusPreferences(application)
+    private val backupManager = com.locus.app.data.backup.BackupManager(application)
     private val player = VoiceMemoPlayer()
     private val whisper = WhisperEngine(application)
 
@@ -1444,6 +1895,62 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     fun setDarkMode(enabled: Boolean) = viewModelScope.launch { prefs.setDarkMode(enabled) }
     fun setFontScale(option: FontScaleOption) = viewModelScope.launch { prefs.setFontScale(option) }
     fun cycleFontScale() = viewModelScope.launch { prefs.setFontScale(userPrefs.value.fontScale.next()) }
+
+    fun setBackupFolder(uriString: String?) = viewModelScope.launch {
+        prefs.setBackupFolderUri(uriString)
+        backupManager.syncWeeklyAutoBackupSchedule(userPrefs.value.weeklyAutoBackup, uriString)
+    }
+
+    fun setWeeklyAutoBackup(enabled: Boolean) = viewModelScope.launch {
+        prefs.setWeeklyAutoBackup(enabled)
+        backupManager.syncWeeklyAutoBackupSchedule(enabled, userPrefs.value.backupFolderUri)
+    }
+
+    fun exportJsonToUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val json = backupManager.buildJsonBackup()
+            backupManager.writeStringToUri(uri, json)
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            onDone("Exported locus-backup.json")
+        } catch (e: Exception) {
+            onDone("Export failed: ${e.localizedMessage ?: "error"}")
+        }
+    }
+
+    fun exportMarkdownToUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val md = backupManager.buildMarkdownExport()
+            backupManager.writeStringToUri(uri, md)
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            onDone("Exported locus-export.md")
+        } catch (e: Exception) {
+            onDone("Export failed: ${e.localizedMessage ?: "error"}")
+        }
+    }
+
+    fun restoreJsonFromUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val text = backupManager.readStringFromUri(uri)
+            val (tCount, iCount, cCount) = backupManager.restoreFromJson(text)
+            onDone("Restored $tCount tasks, $iCount ideas, $cCount passages")
+        } catch (e: Exception) {
+            onDone("Restore failed: ${e.localizedMessage ?: "invalid JSON"}")
+        }
+    }
+
+    fun runBackupNowToConfiguredFolder(onDone: (String) -> Unit) = viewModelScope.launch {
+        val uriStr = userPrefs.value.backupFolderUri
+        if (uriStr.isNullOrBlank()) {
+            onDone("Choose a backup folder first")
+            return@launch
+        }
+        try {
+            val ok = backupManager.runFolderBackupNow(android.net.Uri.parse(uriStr))
+            onDone(if (ok) "Saved JSON & Markdown backup" else "Folder not writable")
+        } catch (e: Exception) {
+            onDone("Backup failed: ${e.localizedMessage ?: "error"}")
+        }
+    }
 
     // --- Categories ---
     fun addCategory(module: AppModule, name: String, colorHex: String, shoppingMode: Boolean) = viewModelScope.launch {
@@ -2341,6 +2848,35 @@ fun LocusApp(
                     viewModel.deleteWhisperModel()
                     toast("Whisper model removed")
                 },
+                onPickBackupFolder = { uri ->
+                    if (uri != null) {
+                        val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+                        viewModel.setBackupFolder(uri.toString())
+                        toast("Backup folder connected")
+                    }
+                },
+                onToggleWeeklyBackup = { enabled ->
+                    if (enabled && userPrefs.backupFolderUri.isNullOrBlank()) {
+                        toast("Select a backup folder first")
+                    } else {
+                        viewModel.setWeeklyAutoBackup(enabled)
+                        toast(if (enabled) "Weekly auto-backup enabled" else "Weekly auto-backup off")
+                    }
+                },
+                onBackupNow = {
+                    viewModel.runBackupNowToConfiguredFolder { msg -> toast(msg) }
+                },
+                onExportJson = { uri ->
+                    if (uri != null) viewModel.exportJsonToUri(uri) { msg -> toast(msg) }
+                },
+                onExportMarkdown = { uri ->
+                    if (uri != null) viewModel.exportMarkdownToUri(uri) { msg -> toast(msg) }
+                },
+                onRestoreJson = { uri ->
+                    if (uri != null) viewModel.restoreJsonFromUri(uri) { msg -> toast(msg) }
+                },
                 onBack = { showSettings = false },
                 onToggleDark = { viewModel.setDarkMode(it) },
                 onSetFontScale = { viewModel.setFontScale(it) },
@@ -3001,11 +3537,14 @@ private fun VoiceRecorderSheet(
     var elapsedSec by remember { mutableStateOf(0) }
     var catId by remember { mutableStateOf(defaultCatId) }
     var quickNote by remember { mutableStateOf("") }
+    var savedSuccessfully by remember { mutableStateOf(false) }
     val barHistory = remember { mutableStateListOf(0.15f, 0.2f, 0.15f, 0.25f, 0.18f, 0.2f, 0.15f, 0.22f, 0.16f, 0.2f, 0.15f) }
 
     DisposableEffect(Unit) {
         recorder.start()
-        onDispose { recorder.cancel() }
+        onDispose {
+            if (!savedSuccessfully) recorder.cancel()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -3106,8 +3645,12 @@ private fun VoiceRecorderSheet(
                 Button(
                     onClick = {
                         val saved = recorder.stopAndSave()
-                        if (saved != null) onSave(saved.first, saved.second, catId, quickNote)
-                        else onDismiss()
+                        if (saved != null) {
+                            savedSuccessfully = true
+                            onSave(saved.first, saved.second, catId, quickNote)
+                        } else {
+                            onDismiss()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
                     shape = RoundedCornerShape(12.dp),
@@ -3877,6 +4420,12 @@ private fun SettingsScreen(
     whisperStatus: String,
     onDownloadWhisper: () -> Unit,
     onDeleteWhisper: () -> Unit,
+    onPickBackupFolder: (Uri?) -> Unit,
+    onToggleWeeklyBackup: (Boolean) -> Unit,
+    onBackupNow: () -> Unit,
+    onExportJson: (Uri?) -> Unit,
+    onExportMarkdown: (Uri?) -> Unit,
+    onRestoreJson: (Uri?) -> Unit,
     onBack: () -> Unit,
     onToggleDark: (Boolean) -> Unit,
     onSetFontScale: (FontScaleOption) -> Unit,
@@ -3890,7 +4439,31 @@ private fun SettingsScreen(
     var newCatColor by remember { mutableStateOf(CuratedPalette.first().second) }
     var newCatShopping by remember { mutableStateOf(false) }
 
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> onPickBackupFolder(uri) }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> onExportJson(uri) }
+
+    val exportMdLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri -> onExportMarkdown(uri) }
+
+    val restoreJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> onRestoreJson(uri) }
+
     val modCats = remember(allCategories, selectedMod) { allCategories.filter { it.module == selectedMod } }
+    val lastBackupText = remember(userPrefs.lastBackupEpochMs) {
+        val ms = userPrefs.lastBackupEpochMs
+        if (ms == null) "Never backed up yet"
+        else {
+            val fmt = DateTimeFormatter.ofPattern("MMM d, h:mm a").withZone(ZoneId.systemDefault())
+            "Last backup: ${fmt.format(Instant.ofEpochMilli(ms))}"
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -4000,6 +4573,73 @@ private fun SettingsScreen(
                             ) {
                                 Text("Remove Downloaded Model")
                             }
+                        }
+                    }
+                }
+
+                // Backups & Restore Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Backups & Restore", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                        Text(lastBackupText, fontSize = 12.sp, color = colors.textSecondary)
+
+                        OutlinedButton(
+                            onClick = { folderPickerLauncher.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (userPrefs.backupFolderUri.isNullOrBlank()) "Choose Auto-Backup Folder"
+                                else "Change Auto-Backup Folder (Connected)"
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Weekly Auto-Backup", fontSize = 13.5.sp, color = colors.textPrimary)
+                            Switch(
+                                checked = userPrefs.weeklyAutoBackup,
+                                onCheckedChange = onToggleWeeklyBackup
+                            )
+                        }
+
+                        if (!userPrefs.backupFolderUri.isNullOrBlank()) {
+                            Button(
+                                onClick = onBackupNow,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Back Up to Folder Now (JSON + Markdown)")
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { exportJsonLauncher.launch("locus-backup.json") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Export JSON", fontSize = 12.5.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { exportMdLauncher.launch("locus-export.md") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Export .md", fontSize = 12.5.sp)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { restoreJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Restore from locus-backup.json")
                         }
                     }
                 }

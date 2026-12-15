@@ -18,6 +18,7 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = LocusDatabase.getInstance(application)
     private val prefs = LocusPreferences(application)
+    private val backupManager = com.locus.app.data.backup.BackupManager(application)
     private val player = VoiceMemoPlayer()
     private val whisper = WhisperEngine(application)
 
@@ -92,6 +93,62 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     fun setDarkMode(enabled: Boolean) = viewModelScope.launch { prefs.setDarkMode(enabled) }
     fun setFontScale(option: FontScaleOption) = viewModelScope.launch { prefs.setFontScale(option) }
     fun cycleFontScale() = viewModelScope.launch { prefs.setFontScale(userPrefs.value.fontScale.next()) }
+
+    fun setBackupFolder(uriString: String?) = viewModelScope.launch {
+        prefs.setBackupFolderUri(uriString)
+        backupManager.syncWeeklyAutoBackupSchedule(userPrefs.value.weeklyAutoBackup, uriString)
+    }
+
+    fun setWeeklyAutoBackup(enabled: Boolean) = viewModelScope.launch {
+        prefs.setWeeklyAutoBackup(enabled)
+        backupManager.syncWeeklyAutoBackupSchedule(enabled, userPrefs.value.backupFolderUri)
+    }
+
+    fun exportJsonToUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val json = backupManager.buildJsonBackup()
+            backupManager.writeStringToUri(uri, json)
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            onDone("Exported locus-backup.json")
+        } catch (e: Exception) {
+            onDone("Export failed: ${e.localizedMessage ?: "error"}")
+        }
+    }
+
+    fun exportMarkdownToUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val md = backupManager.buildMarkdownExport()
+            backupManager.writeStringToUri(uri, md)
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            onDone("Exported locus-export.md")
+        } catch (e: Exception) {
+            onDone("Export failed: ${e.localizedMessage ?: "error"}")
+        }
+    }
+
+    fun restoreJsonFromUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val text = backupManager.readStringFromUri(uri)
+            val (tCount, iCount, cCount) = backupManager.restoreFromJson(text)
+            onDone("Restored $tCount tasks, $iCount ideas, $cCount passages")
+        } catch (e: Exception) {
+            onDone("Restore failed: ${e.localizedMessage ?: "invalid JSON"}")
+        }
+    }
+
+    fun runBackupNowToConfiguredFolder(onDone: (String) -> Unit) = viewModelScope.launch {
+        val uriStr = userPrefs.value.backupFolderUri
+        if (uriStr.isNullOrBlank()) {
+            onDone("Choose a backup folder first")
+            return@launch
+        }
+        try {
+            val ok = backupManager.runFolderBackupNow(android.net.Uri.parse(uriStr))
+            onDone(if (ok) "Saved JSON & Markdown backup" else "Folder not writable")
+        } catch (e: Exception) {
+            onDone("Backup failed: ${e.localizedMessage ?: "error"}")
+        }
+    }
 
     // --- Categories ---
     fun addCategory(module: AppModule, name: String, colorHex: String, shoppingMode: Boolean) = viewModelScope.launch {

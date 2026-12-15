@@ -24,18 +24,33 @@ enum class FontScaleOption(val shortLabel: String, val fullLabel: String, val mu
 
 data class UserPrefs(
     val darkMode: Boolean = false,
-    val fontScale: FontScaleOption = FontScaleOption.MEDIUM
+    val fontScale: FontScaleOption = FontScaleOption.MEDIUM,
+    val backupFolderUri: String? = null,
+    val weeklyAutoBackup: Boolean = false,
+    val lastBackupEpochMs: Long? = null
 )
 
 class LocusPreferences(private val context: Context) {
     private val KEY_DARK_MODE = booleanPreferencesKey("dark_mode")
     private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
+    private val KEY_BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
+    private val KEY_WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
+    private val KEY_LAST_BACKUP_MS = androidx.datastore.preferences.core.longPreferencesKey("last_backup_ms")
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
         val dark = prefs[KEY_DARK_MODE] ?: false
         val scaleName = prefs[KEY_FONT_SCALE] ?: FontScaleOption.MEDIUM.name
         val scale = runCatching { FontScaleOption.valueOf(scaleName) }.getOrDefault(FontScaleOption.MEDIUM)
-        UserPrefs(darkMode = dark, fontScale = scale)
+        val folderUri = prefs[KEY_BACKUP_FOLDER_URI]
+        val autoBackup = prefs[KEY_WEEKLY_AUTO_BACKUP] ?: false
+        val lastBackup = prefs[KEY_LAST_BACKUP_MS]
+        UserPrefs(
+            darkMode = dark,
+            fontScale = scale,
+            backupFolderUri = folderUri,
+            weeklyAutoBackup = autoBackup,
+            lastBackupEpochMs = lastBackup
+        )
     }
 
     suspend fun setDarkMode(enabled: Boolean) {
@@ -44,5 +59,20 @@ class LocusPreferences(private val context: Context) {
 
     suspend fun setFontScale(option: FontScaleOption) {
         context.dataStore.edit { it[KEY_FONT_SCALE] = option.name }
+    }
+
+    suspend fun setBackupFolderUri(uriString: String?) {
+        context.dataStore.edit {
+            if (uriString.isNullOrBlank()) it.remove(KEY_BACKUP_FOLDER_URI)
+            else it[KEY_BACKUP_FOLDER_URI] = uriString
+        }
+    }
+
+    suspend fun setWeeklyAutoBackup(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_WEEKLY_AUTO_BACKUP] = enabled }
+    }
+
+    suspend fun setLastBackupEpochMs(epochMs: Long) {
+        context.dataStore.edit { it[KEY_LAST_BACKUP_MS] = epochMs }
     }
 }

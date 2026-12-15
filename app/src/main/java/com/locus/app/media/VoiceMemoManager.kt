@@ -111,6 +111,7 @@ class WavAudioRecorder(private val context: Context) {
 
         val durationSec = maxOf(1, ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt())
         val file = outputFile
+        outputFile = null
         return if (file != null && file.exists() && file.length() > 44) {
             file.absolutePath to durationSec
         } else {

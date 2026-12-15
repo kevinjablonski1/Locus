@@ -144,6 +144,9 @@ interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
     fun observeAll(): Flow<List<CategoryEntity>>
 
+    @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
+    suspend fun getAllSnapshot(): List<CategoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(category: CategoryEntity): Long
 
@@ -161,6 +164,9 @@ interface CategoryDao {
 interface TaskDao {
     @Query("SELECT * FROM tasks ORDER BY completed ASC, CASE WHEN dueDateEpochDay IS NULL THEN 1 ELSE 0 END, dueDateEpochDay ASC, createdAt DESC")
     fun observeAll(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks ORDER BY createdAt ASC")
+    suspend fun getAllSnapshot(): List<TaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: TaskEntity): Long
@@ -196,6 +202,9 @@ interface IdeaDao {
     @Query("SELECT * FROM ideas ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<IdeaEntity>>
 
+    @Query("SELECT * FROM ideas ORDER BY createdAt ASC")
+    suspend fun getAllSnapshot(): List<IdeaEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(idea: IdeaEntity): Long
 
@@ -208,6 +217,10 @@ interface CommonplaceDao {
     @Transaction
     @Query("SELECT * FROM commonplace_entries ORDER BY createdAt DESC")
     fun observeAllWithTags(): Flow<List<CommonplaceEntryWithTags>>
+
+    @Transaction
+    @Query("SELECT * FROM commonplace_entries ORDER BY createdAt ASC")
+    suspend fun getAllWithTagsSnapshot(): List<CommonplaceEntryWithTags>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEntry(entry: CommonplaceEntryEntity): Long

@@ -24,6 +24,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Decode Release Keystore (if configured in GitHub Secrets)
+        env:
+          LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$LOCUS_KEYSTORE_BASE64" ]; then
+            echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
+          fi
+
       - name: Download Sherpa-ONNX Android AAR
         run: |
           mkdir -p app/libs
@@ -32,9 +40,30 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
-      - name: Upload APK Artifact
+      - name: Build Signed Release APK (if keystore secret present)
+        env:
+          LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
+          LOCUS_KEYSTORE_PASSWORD: ${{ secrets.LOCUS_KEYSTORE_PASSWORD }}
+          LOCUS_KEY_ALIAS: ${{ secrets.LOCUS_KEY_ALIAS }}
+          LOCUS_KEY_PASSWORD: ${{ secrets.LOCUS_KEY_PASSWORD }}
+        run: |
+          if [ -n "$LOCUS_KEYSTORE_BASE64" ] && [ -n "$LOCUS_KEYSTORE_PASSWORD" ] && [ -n "$LOCUS_KEY_ALIAS" ] && [ -n "$LOCUS_KEY_PASSWORD" ]; then
+            gradle assembleRelease
+          else
+            echo "Release keystore secrets not set yet; skipping signed release build."
+          fi
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: locus-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+      - name: Upload Signed Release APK Artifact (if built)
+        if: env.LOCUS_KEYSTORE_BASE64 != '' && env.LOCUS_KEYSTORE_PASSWORD != '' && env.LOCUS_KEY_ALIAS != '' && env.LOCUS_KEY_PASSWORD != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: locus-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 30

@@ -718,6 +718,35 @@ fun LocusApp(
                     viewModel.deleteWhisperModel()
                     toast("Whisper model removed")
                 },
+                onPickBackupFolder = { uri ->
+                    if (uri != null) {
+                        val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+                        viewModel.setBackupFolder(uri.toString())
+                        toast("Backup folder connected")
+                    }
+                },
+                onToggleWeeklyBackup = { enabled ->
+                    if (enabled && userPrefs.backupFolderUri.isNullOrBlank()) {
+                        toast("Select a backup folder first")
+                    } else {
+                        viewModel.setWeeklyAutoBackup(enabled)
+                        toast(if (enabled) "Weekly auto-backup enabled" else "Weekly auto-backup off")
+                    }
+                },
+                onBackupNow = {
+                    viewModel.runBackupNowToConfiguredFolder { msg -> toast(msg) }
+                },
+                onExportJson = { uri ->
+                    if (uri != null) viewModel.exportJsonToUri(uri) { msg -> toast(msg) }
+                },
+                onExportMarkdown = { uri ->
+                    if (uri != null) viewModel.exportMarkdownToUri(uri) { msg -> toast(msg) }
+                },
+                onRestoreJson = { uri ->
+                    if (uri != null) viewModel.restoreJsonFromUri(uri) { msg -> toast(msg) }
+                },
                 onBack = { showSettings = false },
                 onToggleDark = { viewModel.setDarkMode(it) },
                 onSetFontScale = { viewModel.setFontScale(it) },
@@ -1378,11 +1407,14 @@ private fun VoiceRecorderSheet(
     var elapsedSec by remember { mutableStateOf(0) }
     var catId by remember { mutableStateOf(defaultCatId) }
     var quickNote by remember { mutableStateOf("") }
+    var savedSuccessfully by remember { mutableStateOf(false) }
     val barHistory = remember { mutableStateListOf(0.15f, 0.2f, 0.15f, 0.25f, 0.18f, 0.2f, 0.15f, 0.22f, 0.16f, 0.2f, 0.15f) }
 
     DisposableEffect(Unit) {
         recorder.start()
-        onDispose { recorder.cancel() }
+        onDispose {
+            if (!savedSuccessfully) recorder.cancel()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -1483,8 +1515,12 @@ private fun VoiceRecorderSheet(
                 Button(
                     onClick = {
                         val saved = recorder.stopAndSave()
-                        if (saved != null) onSave(saved.first, saved.second, catId, quickNote)
-                        else onDismiss()
+                        if (saved != null) {
+                            savedSuccessfully = true
+                            onSave(saved.first, saved.second, catId, quickNote)
+                        } else {
+                            onDismiss()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
                     shape = RoundedCornerShape(12.dp),
@@ -2254,6 +2290,12 @@ private fun SettingsScreen(
     whisperStatus: String,
     onDownloadWhisper: () -> Unit,
     onDeleteWhisper: () -> Unit,
+    onPickBackupFolder: (Uri?) -> Unit,
+    onToggleWeeklyBackup: (Boolean) -> Unit,
+    onBackupNow: () -> Unit,
+    onExportJson: (Uri?) -> Unit,
+    onExportMarkdown: (Uri?) -> Unit,
+    onRestoreJson: (Uri?) -> Unit,
     onBack: () -> Unit,
     onToggleDark: (Boolean) -> Unit,
     onSetFontScale: (FontScaleOption) -> Unit,
@@ -2267,7 +2309,31 @@ private fun SettingsScreen(
     var newCatColor by remember { mutableStateOf(CuratedPalette.first().second) }
     var newCatShopping by remember { mutableStateOf(false) }
 
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> onPickBackupFolder(uri) }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> onExportJson(uri) }
+
+    val exportMdLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri -> onExportMarkdown(uri) }
+
+    val restoreJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> onRestoreJson(uri) }
+
     val modCats = remember(allCategories, selectedMod) { allCategories.filter { it.module == selectedMod } }
+    val lastBackupText = remember(userPrefs.lastBackupEpochMs) {
+        val ms = userPrefs.lastBackupEpochMs
+        if (ms == null) "Never backed up yet"
+        else {
+            val fmt = DateTimeFormatter.ofPattern("MMM d, h:mm a").withZone(ZoneId.systemDefault())
+            "Last backup: ${fmt.format(Instant.ofEpochMilli(ms))}"
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -2377,6 +2443,73 @@ private fun SettingsScreen(
                             ) {
                                 Text("Remove Downloaded Model")
                             }
+                        }
+                    }
+                }
+
+                // Backups & Restore Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Backups & Restore", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                        Text(lastBackupText, fontSize = 12.sp, color = colors.textSecondary)
+
+                        OutlinedButton(
+                            onClick = { folderPickerLauncher.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (userPrefs.backupFolderUri.isNullOrBlank()) "Choose Auto-Backup Folder"
+                                else "Change Auto-Backup Folder (Connected)"
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Weekly Auto-Backup", fontSize = 13.5.sp, color = colors.textPrimary)
+                            Switch(
+                                checked = userPrefs.weeklyAutoBackup,
+                                onCheckedChange = onToggleWeeklyBackup
+                            )
+                        }
+
+                        if (!userPrefs.backupFolderUri.isNullOrBlank()) {
+                            Button(
+                                onClick = onBackupNow,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Back Up to Folder Now (JSON + Markdown)")
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { exportJsonLauncher.launch("locus-backup.json") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Export JSON", fontSize = 12.5.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { exportMdLauncher.launch("locus-export.md") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Export .md", fontSize = 12.5.sp)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { restoreJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Restore from locus-backup.json")
                         }
                     }
                 }

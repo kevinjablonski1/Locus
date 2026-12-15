@@ -13,13 +13,29 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.5"
+        versionCode = 4
+        versionName = "0.3.0"
+    }
+
+    signingConfigs {
+        val releaseStoreFile = rootProject.file("app/locus-release.jks")
+        val storePass = System.getenv("LOCUS_KEYSTORE_PASSWORD")
+        val keyAliasEnv = System.getenv("LOCUS_KEY_ALIAS")
+        val keyPass = System.getenv("LOCUS_KEY_PASSWORD")
+        if (releaseStoreFile.exists() && !storePass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = storePass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -65,6 +81,9 @@ dependencies {
 
     // DataStore Preferences (Theme & Font Scaling)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // WorkManager (Weekly Auto-Backup)
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
