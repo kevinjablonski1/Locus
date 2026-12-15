@@ -82,6 +82,9 @@ dependencies {
     // DataStore Preferences (Theme & Font Scaling)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
+    // Storage Access Framework tree folders (Auto-Backup)
+    implementation("androidx.documentfile:documentfile:1.0.1")
+
     // WorkManager (Weekly Auto-Backup)
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 

@@ -113,7 +113,7 @@ class BackupManager(private val context: Context) {
 
         buildString {
             appendLine("# Locus Export")
-            appendLine("_Exported $dateLabel_")
+            appendLine("_Exported $dateLabel _")
             appendLine()
 
             appendLine("## Tasks")
