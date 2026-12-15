@@ -3625,14 +3625,6 @@ private fun LocusSwitch(
         )
     )
 }
-            )
-        }
-    }
-}
-
-/* ============================================================================
-   SHARED CHIPS & FORMATTERS
-   ============================================================================ */
 
 @Composable
 private fun FabMenuPill(
@@ -4702,6 +4694,310 @@ private fun OcrSelectionScreen(
                             accent = colors.accentCommonplace
                         )
                     }
+                    Button(
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = {
+                            val chosen = blocks.filter { selectedIds.contains(it.id) }
+                            val joined = chosen.joinToString("\n\n") {
+                                if (preserveLineBreaks) it.linePreservedText else it.proseText
+                            }
+                            onExtract(joined, preserveLineBreaks)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Extract ${selectedIds.size} Block(s) to Editor")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommonplaceFeed(
+    entries: List<CommonplaceEntryWithTags>,
+    selectedCatId: Long?,
+    onOpenEntry: (CommonplaceEntryWithTags) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+    val filtered = remember(entries, selectedCatId) {
+        entries.filter { item -> selectedCatId == null || item.tags.any { it.id == selectedCatId } }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (filtered.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    Text("No passages in this theme yet. Tap + to add or scan one.", color = colors.textMuted, fontSize = 14.sp)
+                }
+            }
+        } else {
+            items(filtered, key = { it.entry.id }) { item ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenEntry(item) }
+                ) {
+                    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                        Box(modifier = Modifier.width(3.5.dp).fillMaxHeight().background(colors.accentCommonplace))
+                        Column(
+                            modifier = Modifier.weight(1f).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = item.entry.text,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = (16 * scale).sp,
+                                lineHeight = (25 * scale).sp,
+                                color = colors.textPrimary,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("— ${item.entry.author}")
+                                    if (item.entry.source.isNotBlank()) append(", ${item.entry.source}")
+                                },
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = (13.5 * scale).sp,
+                                color = colors.textSecondary
+                            )
+                            if (item.tags.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item.tags.forEach { tag ->
+                                        Surface(shape = CircleShape, color = colors.bgSurfaceAlt) {
+                                            Text(
+                                                tag.name,
+                                                fontSize = 11.sp,
+                                                color = colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommonplaceReaderScreen(
+    item: CommonplaceEntryWithTags,
+    onBack: () -> Unit,
+    onCycleFont: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onCycleFont) {
+                        Text("Aa", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
+                    }
+                    IconButton(onClick = onEdit) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = colors.textSecondary)
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = colors.danger)
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.border)
+
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Text(
+                    text = item.entry.text,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = (19 * scale).sp,
+                    lineHeight = (30 * scale).sp,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = buildString {
+                        append("— ${item.entry.author}")
+                        if (item.entry.source.isNotBlank()) append(", ${item.entry.source}")
+                    },
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = (15 * scale).sp,
+                    color = colors.textSecondary
+                )
+                if (item.tags.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item.tags.forEach { tag ->
+                            Surface(shape = CircleShape, color = colors.bgSurfaceAlt) {
+                                Text(tag.name, fontSize = 12.sp, color = colors.textSecondary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                            }
+                        }
+                    }
+                }
+                if (item.entry.marginalia.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("WHY THIS MATTERED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.accentCommonplace)
+                            Text(
+                                item.entry.marginalia,
+                                fontSize = (14 * scale).sp,
+                                lineHeight = (21 * scale).sp,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommonplaceEditorSheet(
+    existing: CommonplaceEntryWithTags?,
+    initialText: String = "",
+    initialIsPoem: Boolean = false,
+    categories: List<CategoryEntity>,
+    defaultTagId: Long?,
+    onDismiss: () -> Unit,
+    onSave: (CommonplaceEntryEntity, List<Long>) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var text by remember(existing, initialText) { mutableStateOf(existing?.entry?.text ?: initialText) }
+    var isPoem by remember(existing, initialIsPoem) { mutableStateOf(existing?.entry?.isPoem ?: initialIsPoem) }
+    var author by remember(existing) { mutableStateOf(existing?.entry?.author ?: "") }
+    var source by remember(existing) { mutableStateOf(existing?.entry?.source ?: "") }
+    var marginalia by remember(existing) { mutableStateOf(existing?.entry?.marginalia ?: "") }
+    var selectedTagIds by remember(existing, defaultTagId) {
+        mutableStateOf(
+            existing?.tags?.map { it.id }?.toSet()
+                ?: setOfNotNull(defaultTagId)
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                if (existing != null) "Edit Passage" else "Add Passage or Poem",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("Type or paste passage…") },
+                minLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Poem (preserve exact line breaks)", fontSize = 13.sp, color = colors.textPrimary)
+                LocusSwitch(
+                    checked = isPoem,
+                    onCheckedChange = { isPoem = it },
+                    accent = colors.accentCommonplace
+                )
+            }
+            OutlinedTextField(
+                value = author,
+                onValueChange = { author = it },
+                label = { Text("Author") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            OutlinedTextField(
+                value = source,
+                onValueChange = { source = it },
+                label = { Text("Source / Page") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            OutlinedTextField(
+                value = marginalia,
+                onValueChange = { marginalia = it },
+                label = { Text("Why This Mattered (Marginalia)") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Text("Themes (multi-select)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    val sel = selectedTagIds.contains(cat.id)
+                    CategoryFilterChip(
+                        label = cat.name,
+                        colorHex = cat.colorHex,
+                        selected = sel,
+                        accent = colors.accentCommonplace,
+                        onClick = {
+                            selectedTagIds = if (sel) selectedTagIds - cat.id else selectedTagIds + cat.id
+                        }
+                    )
+                }
+            }
+            Button(
+                onClick = {
+                    if (text.isNotBlank()) {
+                        val entity = (existing?.entry ?: CommonplaceEntryEntity(text = text)).copy(
+                            text = text,
+                            isPoem = isPoem,
+                            author = author,
+                            source = source,
+                            marginalia = marginalia
+                        )
+                        onSave(entity, selectedTagIds.toList())
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
                 shape = RoundedCornerShape(12.dp),
@@ -4757,11 +5053,11 @@ private fun GlobalSearchScreen(
                 }
                 OutlinedTextField(
                     value = query,
-                Text("Poem (preserve exact line breaks)", fontSize = 13.sp, color = colors.textPrimary)
-                LocusSwitch(
-                    checked = isPoem,
-                    onCheckedChange = { isPoem = it },
-                    accent = colors.accentCommonplace
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search tasks, ideas, commonplace…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    shape = RoundedCornerShape(12.dp)
                 )
             }
             HorizontalDivider(color = colors.border)
@@ -4923,6 +5219,92 @@ private fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text("Text Size", fontSize = 14.sp, color = colors.textPrimary)
+                            Text(userPrefs.fontScale.fullLabel, fontSize = 12.sp, color = colors.textMuted)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FontScaleOption.entries.forEach { opt ->
+                                val selected = userPrefs.fontScale == opt
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                    border = BorderStroke(1.dp, if (selected) colors.accentTasks else colors.border),
+                                    modifier = Modifier.weight(1f).clickable { onSetFontScale(opt) }
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            opt.shortLabel,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) colors.accentTasks else colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Offline Voice Transcription (Whisper) Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Offline Voice Transcription (Whisper)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                        Text(
+                            text = when {
+                                whisperStatus.isNotBlank() -> whisperStatus
+                                whisperReady -> "Whisper small.en installed (100% offline)"
+                                else -> "Download Whisper small.en (~375 MB) once to transcribe voice memos completely offline."
+                            },
+                            fontSize = 12.5.sp,
+                            color = colors.textSecondary
+                        )
+                        if (whisperProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { whisperProgress.coerceIn(0f, 1f) },
+                                color = colors.accentIdeas,
+                                trackColor = colors.bgSurfaceAlt,
+                                modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                            )
+                        } else if (whisperReady) {
+                            OutlinedButton(
+                                onClick = onDeleteWhisper,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Remove Whisper Model")
+                            }
+                        } else {
+                            Button(
+                                onClick = onDownloadWhisper,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Download Whisper small.en (~375 MB)")
+                            }
+                        }
+                    }
+                }
+
+                // Backups & Restore Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Backups & Restore", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                        Text(lastBackupText, fontSize = 12.sp, color = colors.textMuted)
+
+                        OutlinedButton(
+                            onClick = { folderPickerLauncher.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (userPrefs.backupFolderUri.isNullOrBlank()) "Choose Auto-Backup Folder" else "Change Auto-Backup Folder")
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("Weekly Auto-Backup", fontSize = 13.5.sp, color = colors.textPrimary)
                             LocusSwitch(
                                 checked = userPrefs.weeklyAutoBackup,
@@ -4968,6 +5350,38 @@ private fun SettingsScreen(
                         }
                     }
                 }
+
+                // Customizable Categories Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Customizable Categories", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            AppModule.entries.forEach { mod ->
+                                val selected = selectedMod == mod
+                                val modAccent = colors.accentFor(mod)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) modAccent.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                    border = BorderStroke(1.dp, if (selected) modAccent else colors.border),
+                                    modifier = Modifier.weight(1f).clickable { selectedMod = mod }
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            when (mod) {
+                                                AppModule.TASKS -> "Tasks"
+                                                AppModule.IDEAS -> "Ideas"
+                                                AppModule.COMMONPLACE -> "Commonplace"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) modAccent else colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         modCats.forEachIndexed { idx, cat ->
                             Row(
                                 modifier = Modifier
