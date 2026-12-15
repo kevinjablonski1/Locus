@@ -54,12 +54,21 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+data class WidgetLaunchAction(
+    val type: String, // "VOICE" | "NEW_TASK" | "COMMONPLACE"
+    val categoryId: Long? = null,
+    val commonplaceId: Long? = null,
+    val nonce: Long = 0L
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocusApp(
     viewModel: LocusViewModel,
     sharedText: String? = null,
-    onConsumeSharedText: () -> Unit = {}
+    onConsumeSharedText: () -> Unit = {},
+    widgetAction: WidgetLaunchAction? = null,
+    onConsumeWidgetAction: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val userPrefs by viewModel.userPrefs.collectAsStateWithLifecycle()
@@ -119,13 +128,6 @@ fun LocusApp(
         else toast("Microphone permission is needed for voice memos")
     }
 
-    fun launchVoiceRecorder() {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) showVoiceRecorder = true
-        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-    }
-
     fun runOcrOnUri(uri: Uri) {
         ocrLoading = true
         OcrProcessor.recognizeUri(
@@ -163,6 +165,44 @@ fun LocusApp(
         val uri = OcrProcessor.createTempCaptureUri(context)
         pendingCameraUri = uri
         takePictureLauncher.launch(uri)
+    }
+
+    fun launchVoiceRecorder() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) showVoiceRecorder = true
+        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    LaunchedEffect(sharedText) {
+        if (!sharedText.isNullOrBlank()) {
+            cpFabMenuOpen = false
+        }
+    }
+
+    LaunchedEffect(widgetAction) {
+        val action = widgetAction ?: return@LaunchedEffect
+        when (action.type) {
+            "VOICE" -> {
+                activeModule = AppModule.IDEAS
+                launchVoiceRecorder()
+            }
+            "NEW_TASK" -> {
+                activeModule = AppModule.TASKS
+                if (action.categoryId != null && action.categoryId != -1L) {
+                    selectedTaskCatId = action.categoryId
+                }
+                editingTask = null
+                showTaskSheet = true
+            }
+            "COMMONPLACE" -> {
+                activeModule = AppModule.COMMONPLACE
+                if (action.commonplaceId != null && action.commonplaceId != -1L) {
+                    viewingCpId = action.commonplaceId
+                }
+            }
+        }
+        onConsumeWidgetAction()
     }
 
     LocusTheme(
@@ -573,6 +613,9 @@ fun LocusApp(
         // --- IDEA DETAIL FULL SCREEN ---
         viewingIdeaId?.let { id ->
             val idea = ideas.find { it.id == id }
+            if (idea == null) {
+                LaunchedEffect(id, ideas) { viewingIdeaId = null }
+            }
             if (idea != null) {
                 IdeaDetailScreen(
                     idea = idea,
@@ -636,6 +679,9 @@ fun LocusApp(
         // --- COMMONPLACE READER FULL SCREEN ---
         viewingCpId?.let { id ->
             val item = commonplaceEntries.find { it.entry.id == id }
+            if (item == null) {
+                LaunchedEffect(id, commonplaceEntries) { viewingCpId = null }
+            }
             if (item != null) {
                 CommonplaceReaderScreen(
                     item = item,

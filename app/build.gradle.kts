@@ -88,6 +88,10 @@ dependencies {
     // WorkManager (Weekly Auto-Backup)
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
+    // Jetpack Glance (Pixel 9 Home Screen Widgets)
+    implementation("androidx.glance:glance-appwidget:1.1.1")
+    implementation("androidx.glance:glance-material3:1.1.1")
+
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
 

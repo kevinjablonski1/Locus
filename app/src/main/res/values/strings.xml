@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Locus</string>
+    <string name="widget_tasks_desc">Interactive Locus Tasks and Shopping List widget.</string>
+    <string name="widget_commonplace_desc">Rotating quote and poem passage from your Commonplace book.</string>
 </resources>

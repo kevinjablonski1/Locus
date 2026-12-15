@@ -181,22 +181,27 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     fun saveTask(task: TaskEntity) = viewModelScope.launch {
         if (task.title.isBlank()) return@launch
         db.taskDao().upsert(task.copy(title = task.title.trim(), notes = task.notes.trim()))
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun toggleTask(task: TaskEntity) = viewModelScope.launch {
         db.taskDao().toggleTaskCompletion(task)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
         db.taskDao().delete(task)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun uncheckCompletedTasks(categoryId: Long?) = viewModelScope.launch {
         db.taskDao().uncheckCompleted(categoryId)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun clearCompletedTasks(categoryId: Long?) = viewModelScope.launch {
         db.taskDao().clearCompleted(categoryId)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     // --- Ideas ---
@@ -247,8 +252,8 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
         runWhisperForIdea(pending, prefixNote = "")
     }
 
-    private fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) = viewModelScope.launch {
-        val path = idea.audioFilePath ?: return@launch
+    private suspend fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) {
+        val path = idea.audioFilePath ?: return
         try {
             val transcript = whisper.transcribeWav(path)
             val finalText = when {
@@ -314,9 +319,11 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
             marginalia = entry.marginalia.trim()
         )
         db.commonplaceDao().saveEntryWithTags(cleaned, tagIds)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun deleteCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
         db.commonplaceDao().deleteEntry(entry)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 }

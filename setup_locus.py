@@ -57,6 +57,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
+      LOCUS_KEYSTORE_PASSWORD: ${{ secrets.LOCUS_KEYSTORE_PASSWORD }}
+      LOCUS_KEY_ALIAS: ${{ secrets.LOCUS_KEY_ALIAS }}
+      LOCUS_KEY_PASSWORD: ${{ secrets.LOCUS_KEY_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -97,6 +102,7 @@ jobs:
           LOCUS_KEY_PASSWORD: ${{ secrets.LOCUS_KEY_PASSWORD }}
         run: |
           if [ -n "$LOCUS_KEYSTORE_BASE64" ] && [ -n "$LOCUS_KEYSTORE_PASSWORD" ] && [ -n "$LOCUS_KEY_ALIAS" ] && [ -n "$LOCUS_KEY_PASSWORD" ]; then
+            echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
             gradle assembleRelease
           else
             echo "Release keystore secrets not set yet; skipping signed release build."
@@ -110,7 +116,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Signed Release APK Artifact (if built)
-        if: env.LOCUS_KEYSTORE_BASE64 != '' && env.LOCUS_KEYSTORE_PASSWORD != '' && env.LOCUS_KEY_ALIAS != '' && env.LOCUS_KEY_PASSWORD != ''
+        if: hashFiles('app/build/outputs/apk/release/app-release.apk') != ''
         uses: actions/upload-artifact@v4
         with:
           name: locus-release-apk
@@ -246,6 +252,10 @@ dependencies {
     // WorkManager (Weekly Auto-Backup)
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
+    // Jetpack Glance (Pixel 9 Home Screen Widgets)
+    implementation("androidx.glance:glance-appwidget:1.1.1")
+    implementation("androidx.glance:glance-material3:1.1.1")
+
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
@@ -304,6 +314,44 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Pixel 9 Quick Settings Tile: Record Idea (Locus) -->
+        <service
+            android:name=".tiles.RecordIdeaTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_mic"
+            android:label="Record Idea"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Pixel 9 Home Screen Widget 1: Tasks / Shopping List -->
+        <receiver
+            android:name=".widgets.LocusTasksWidgetReceiver"
+            android:label="Locus Tasks"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_tasks_info" />
+        </receiver>
+
+        <!-- Pixel 9 Home Screen Widget 2: Commonplace Passage -->
+        <receiver
+            android:name=".widgets.LocusCommonplaceWidgetReceiver"
+            android:label="Locus Commonplace"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_commonplace_info" />
+        </receiver>
     </application>
 
 </manifest>
@@ -311,12 +359,52 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
 
 FILES["app/src/main/res/xml/file_paths.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="ocr_captures" path="ocr/" />
+    <cache-path name="ocr_cache" path="ocr/" />
+    <files-path name="voice_memos" path="voice_memos/" />
 </paths>
+"""
+
+FILES["app/src/main/res/drawable/ic_qs_mic.xml"] = r"""<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6C9,12.66 10.34,14 12,14zM17.91,11c-0.49,0 -0.9,0.36 -0.98,0.85C16.52,14.2 14.47,16 12,16s-4.52,-1.8 -4.93,-4.15c-0.08,-0.49 -0.49,-0.85 -0.98,-0.85c-0.61,0 -1.09,0.54 -1,1.14c0.49,3 2.89,5.35 5.91,5.78V20c0,0.55 0.45,1 1,1s1,-0.45 1,-1v-2.08c3.02,-0.43 5.42,-2.78 5.91,-5.78C19,11.54 18.52,11 17.91,11z" />
+</vector>
+"""
+
+FILES["app/src/main/res/xml/widget_tasks_info.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:minWidth="250dp"
+    android:minHeight="120dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="86400000"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:description="@string/widget_tasks_desc" />
+"""
+
+FILES["app/src/main/res/xml/widget_commonplace_info.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="86400000"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:description="@string/widget_commonplace_desc" />
 """
 
 FILES["app/src/main/res/values/strings.xml"] = r"""<resources>
     <string name="app_name">Locus</string>
+    <string name="widget_tasks_desc">Interactive Locus Tasks and Shopping List widget.</string>
+    <string name="widget_commonplace_desc">Rotating quote and poem passage from your Commonplace book.</string>
 </resources>
 """
 
@@ -734,9 +822,12 @@ FILES["app/src/main/java/com/locus/app/data/preferences/LocusPreferences.kt"] = 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "locus_prefs")
@@ -766,7 +857,9 @@ class LocusPreferences(private val context: Context) {
     private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
     private val KEY_BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
     private val KEY_WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
-    private val KEY_LAST_BACKUP_MS = androidx.datastore.preferences.core.longPreferencesKey("last_backup_ms")
+    private val KEY_LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
+    private val KEY_WIDGET_TASK_CAT_ID = longPreferencesKey("widget_task_cat_id")
+    private val KEY_WIDGET_CP_INDEX = intPreferencesKey("widget_cp_index")
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
         val dark = prefs[KEY_DARK_MODE] ?: false
@@ -805,6 +898,455 @@ class LocusPreferences(private val context: Context) {
 
     suspend fun setLastBackupEpochMs(epochMs: Long) {
         context.dataStore.edit { it[KEY_LAST_BACKUP_MS] = epochMs }
+    }
+
+    suspend fun setWidgetTaskCategoryId(categoryId: Long?) {
+        context.dataStore.edit {
+            if (categoryId == null) it.remove(KEY_WIDGET_TASK_CAT_ID)
+            else it[KEY_WIDGET_TASK_CAT_ID] = categoryId
+        }
+    }
+
+    suspend fun getWidgetTaskCategoryId(): Long? {
+        return context.dataStore.data.map { it[KEY_WIDGET_TASK_CAT_ID] }.first()
+    }
+
+    suspend fun setWidgetCommonplaceIndex(index: Int) {
+        context.dataStore.edit { it[KEY_WIDGET_CP_INDEX] = index }
+    }
+
+    suspend fun getWidgetCommonplaceIndex(): Int {
+        return context.dataStore.data.map { it[KEY_WIDGET_CP_INDEX] ?: 0 }.first()
+    }
+}
+"""
+
+# ==============================================================================
+# 4A0. ONE-COMMAND AUTOMATED RELEASE SIGNING KEY & GITHUB SECRETS SETUP
+# ==============================================================================
+
+FILES["scripts/setup_signing_secrets.sh"] = r"""#!/usr/bin/env bash
+set -euo pipefail
+
+# Generates a random release keystore & passwords automatically and stores them
+# in GitHub Encrypted Secrets so future locus-release-apk builds keep your
+# Room database, voice memos, and Whisper model across updates without you
+# having to pick or memorize any passwords.
+
+if ! command -v keytool >/dev/null 2>&1; then
+  echo "Error: keytool not found. Install JDK 17+ first." >&2
+  exit 1
+fi
+
+if ! command -v gh >/dev/null 2>&1; then
+  echo "Error: GitHub CLI (gh) not found." >&2
+  exit 1
+fi
+
+# In GitHub Codespaces, the pre-injected GITHUB_TOKEN cannot write Actions secrets (HTTP 403).
+# Unsetting GH_TOKEN and GITHUB_TOKEN only for gh lets you authorize gh via browser once
+# without disturbing Codespaces' built-in git push credentials.
+GH_CMD=(gh)
+if [ "${CODESPACES:-}" = "true" ]; then
+  GH_CMD=(env -u GH_TOKEN -u GITHUB_TOKEN gh)
+  if ! "${GH_CMD[@]}" auth status >/dev/null 2>&1; then
+    echo "One-time GitHub authorization needed to save encrypted secrets from Codespaces..."
+    "${GH_CMD[@]}" auth login --hostname github.com --git-protocol https --web
+  fi
+fi
+
+ORIGIN_URL="$(git remote get-url origin)"
+REPO_SLUG="$(python3 -c '
+import re, sys
+m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$", sys.argv[1].strip())
+if not m:
+    sys.exit(1)
+print(m.group(1))
+' "$ORIGIN_URL")"
+
+TMP_KS="$(mktemp /tmp/locus-release.XXXXXX.jks)"
+trap 'rm -f "$TMP_KS"' EXIT
+
+ALIAS="locus_key"
+STORE_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+KEY_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+
+keytool -genkeypair \
+  -v \
+  -keystore "$TMP_KS" \
+  -alias "$ALIAS" \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000 \
+  -storepass "$STORE_PASS" \
+  -keypass "$KEY_PASS" \
+  -dname "CN=Locus User, OU=Personal, O=Locus, L=Ithaca, ST=NY, C=US"
+
+KS_B64="$(python3 -c 'import base64, sys; print(base64.b64encode(open(sys.argv[1], "rb").read()).decode("ascii"))' "$TMP_KS")"
+
+echo "Saving encrypted signing secrets to $REPO_SLUG..."
+"${GH_CMD[@]}" secret set LOCUS_KEYSTORE_BASE64 --app actions --repo "$REPO_SLUG" --body "$KS_B64"
+"${GH_CMD[@]}" secret set LOCUS_KEYSTORE_PASSWORD --app actions --repo "$REPO_SLUG" --body "$STORE_PASS"
+"${GH_CMD[@]}" secret set LOCUS_KEY_ALIAS --app actions --repo "$REPO_SLUG" --body "$ALIAS"
+"${GH_CMD[@]}" secret set LOCUS_KEY_PASSWORD --app actions --repo "$REPO_SLUG" --body "$KEY_PASS"
+
+echo "Done! Permanent signing secrets are configured for $REPO_SLUG."
+echo "Next: push to main (or re-run 'Build Locus APK' in GitHub Actions) and install locus-release-apk."
+"""
+
+# ==============================================================================
+# 4A1. PIXEL 9 QUICK SETTINGS TILE & HOME SCREEN WIDGETS (GLANCE)
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/tiles/RecordIdeaTileService.kt"] = r"""package com.locus.app.tiles
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.Build
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import com.locus.app.MainActivity
+
+/**
+ * Adds a "Record Idea" tile to the Pixel 9 Quick Settings shade so you can jump
+ * straight into the voice memo recorder from anywhere.
+ */
+class RecordIdeaTileService : TileService() {
+
+    override fun onStartListening() {
+        super.onStartListening()
+        qsTile?.apply {
+            label = "Record Idea"
+            subtitle = "Locus"
+            state = Tile.STATE_INACTIVE
+            updateTile()
+        }
+    }
+
+    override fun onClick() {
+        super.onClick()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_VOICE_RECORDER
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            val pending = PendingIntent.getActivity(
+                this,
+                1001,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pending)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(intent)
+        }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/widgets/LocusWidgets.kt"] = r"""package com.locus.app.widgets
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.glance.*
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.provideContent
+import androidx.glance.background
+import androidx.glance.layout.*
+import androidx.glance.text.FontStyle
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
+import com.locus.app.MainActivity
+import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.CommonplaceEntryWithTags
+import com.locus.app.data.local.LocusDatabase
+import com.locus.app.data.local.TaskEntity
+import com.locus.app.data.preferences.LocusPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val TaskIdKey = ActionParameters.Key<Long>("task_id")
+
+suspend fun refreshAllLocusWidgets(context: Context) {
+    val manager = GlanceAppWidgetManager(context)
+    val taskIds = manager.getGlanceIds(LocusTasksWidget::class.java)
+    taskIds.forEach { LocusTasksWidget().update(context, it) }
+
+    val cpIds = manager.getGlanceIds(LocusCommonplaceWidget::class.java)
+    cpIds.forEach { LocusCommonplaceWidget().update(context, it) }
+}
+
+class LocusTasksWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = LocusTasksWidget()
+}
+
+class LocusCommonplaceWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = LocusCommonplaceWidget()
+}
+
+class ToggleWidgetTaskCallback : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val taskId = parameters[TaskIdKey] ?: return
+        val db = LocusDatabase.getInstance(context)
+        val task = db.taskDao().getAllSnapshot().find { it.id == taskId } ?: return
+        db.taskDao().toggleTaskCompletion(task)
+        refreshAllLocusWidgets(context)
+    }
+}
+
+class CycleWidgetTaskCategoryCallback : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val db = LocusDatabase.getInstance(context)
+        val prefs = LocusPreferences(context)
+        val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
+        val cycleList: List<Long?> = listOf(null) + taskCats.map { it.id }
+        val current = prefs.getWidgetTaskCategoryId()
+        val idx = cycleList.indexOf(current)
+        val next = cycleList[(idx + 1).coerceAtLeast(0) % cycleList.size]
+        prefs.setWidgetTaskCategoryId(next)
+        LocusTasksWidget().update(context, glanceId)
+    }
+}
+
+class ShuffleWidgetCommonplaceCallback : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val prefs = LocusPreferences(context)
+        val nextIdx = prefs.getWidgetCommonplaceIndex() + 1
+        prefs.setWidgetCommonplaceIndex(nextIdx)
+        LocusCommonplaceWidget().update(context, glanceId)
+    }
+}
+
+class LocusTasksWidget : GlanceAppWidget() {
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val (catLabel, visibleTasks, selectedCatId) = withContext(Dispatchers.IO) {
+            val db = LocusDatabase.getInstance(context)
+            val prefs = LocusPreferences(context)
+            val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
+            val selId = prefs.getWidgetTaskCategoryId()
+            val activeCat = taskCats.find { it.id == selId }
+            val label = activeCat?.name ?: "All Tasks"
+            val tasks = db.taskDao().getAllSnapshot()
+                .filter { selId == null || it.categoryId == selId }
+                .filter { !it.completed }
+                .take(4)
+            Triple(label, tasks, selId)
+        }
+
+        val quickAddIntent = Intent(context, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_NEW_TASK
+            putExtra(MainActivity.EXTRA_CATEGORY_ID, selectedCatId ?: -1L)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
+        provideContent {
+            TasksWidgetContent(
+                categoryLabel = catLabel,
+                tasks = visibleTasks,
+                quickAddIntent = quickAddIntent
+            )
+        }
+    }
+}
+
+@Composable
+private fun TasksWidgetContent(
+    categoryLabel: String,
+    tasks: List<TaskEntity>,
+    quickAddIntent: Intent
+) {
+    val bg = ColorProvider(Color(0xFFFFFFFF))
+    val pillBg = ColorProvider(Color(0xFFE6EFEA))
+    val accent = ColorProvider(Color(0xFF5A7D6C))
+    val textMain = ColorProvider(Color(0xFF1F1E1C))
+    val textMuted = ColorProvider(Color(0xFF6B6863))
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(bg)
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = GlanceModifier
+                    .background(pillBg)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clickable(actionRunCallback<CycleWidgetTaskCategoryCallback>())
+            ) {
+                Text(
+                    text = "$categoryLabel ▾",
+                    style = TextStyle(color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                )
+            }
+            Spacer(GlanceModifier.defaultWeight())
+            Box(
+                modifier = GlanceModifier
+                    .size(28.dp)
+                    .background(pillBg)
+                    .clickable(actionStartActivity(quickAddIntent)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+",
+                    style = TextStyle(color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                )
+            }
+        }
+
+        Spacer(GlanceModifier.height(8.dp))
+
+        if (tasks.isEmpty()) {
+            Text(
+                text = "All clear in $categoryLabel",
+                style = TextStyle(color = textMuted, fontSize = 13.sp)
+            )
+        } else {
+            tasks.forEach { task ->
+                Row(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clickable(
+                            actionRunCallback<ToggleWidgetTaskCallback>(
+                                actionParametersOf(TaskIdKey to task.id)
+                            )
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "○",
+                        style = TextStyle(color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    )
+                    Spacer(GlanceModifier.width(8.dp))
+                    Text(
+                        text = task.title,
+                        maxLines = 1,
+                        style = TextStyle(color = textMain, fontSize = 13.5.sp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+class LocusCommonplaceWidget : GlanceAppWidget() {
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val chosen = withContext(Dispatchers.IO) {
+            val db = LocusDatabase.getInstance(context)
+            val prefs = LocusPreferences(context)
+            val entries: List<CommonplaceEntryWithTags> = db.commonplaceDao().getAllWithTagsSnapshot()
+            val rawIdx = prefs.getWidgetCommonplaceIndex()
+            if (entries.isNotEmpty()) {
+                entries[Math.floorMod(rawIdx, entries.size)]
+            } else {
+                null
+            }
+        }
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_COMMONPLACE
+            putExtra(MainActivity.EXTRA_COMMONPLACE_ID, chosen?.entry?.id ?: -1L)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
+        provideContent {
+            CommonplaceWidgetContent(
+                entry = chosen,
+                openIntent = openAppIntent
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommonplaceWidgetContent(
+    entry: CommonplaceEntryWithTags?,
+    openIntent: Intent
+) {
+    val bg = ColorProvider(Color(0xFFFFFFFF))
+    val accent = ColorProvider(Color(0xFFB55D4C))
+    val textMain = ColorProvider(Color(0xFF1F1E1C))
+    val textSub = ColorProvider(Color(0xFF6B6863))
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(bg)
+            .padding(14.dp)
+            .clickable(actionStartActivity(openIntent))
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "COMMONPLACE",
+                style = TextStyle(color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            )
+            Spacer(GlanceModifier.defaultWeight())
+            Text(
+                text = "↻ Shuffle",
+                modifier = GlanceModifier.clickable(actionRunCallback<ShuffleWidgetCommonplaceCallback>()),
+                style = TextStyle(color = textSub, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            )
+        }
+
+        Spacer(GlanceModifier.height(6.dp))
+
+        if (entry == null) {
+            Text(
+                text = "Tap to open Commonplace and save a passage.",
+                style = TextStyle(color = textSub, fontSize = 13.sp)
+            )
+        } else {
+            Text(
+                text = entry.entry.text,
+                maxLines = 4,
+                style = TextStyle(color = textMain, fontSize = 14.sp)
+            )
+            Spacer(GlanceModifier.height(6.dp))
+            Text(
+                text = "— ${entry.entry.author}",
+                maxLines = 1,
+                style = TextStyle(color = textSub, fontSize = 12.sp, fontStyle = FontStyle.Italic)
+            )
+        }
     }
 }
 """
@@ -1032,10 +1574,18 @@ class BackupManager(private val context: Context) {
 
         var restoredTasks = 0
         val tasksArr = root.optJSONArray("tasks") ?: JSONArray()
+        val existingTaskTitles = taskDao.getAllSnapshot()
+            .map { "${it.title.trim().lowercase()}::${it.notes.trim().lowercase()}" }
+            .toMutableSet()
         for (i in 0 until tasksArr.length()) {
             val obj = tasksArr.optJSONObject(i) ?: continue
             val title = obj.optString("title").trim()
             if (title.isEmpty()) continue
+            val notesVal = obj.optString("notes", "").trim()
+            val taskDedupeKey = "${title.lowercase()}::${notesVal.lowercase()}"
+            if (existingTaskTitles.contains(taskDedupeKey)) continue
+            existingTaskTitles.add(taskDedupeKey)
+
             val rec = runCatching { RecurrenceRule.valueOf(obj.optString("recurrence")) }.getOrDefault(RecurrenceRule.NONE)
             val dueVal = if (obj.isNull("dueDateEpochDay")) null else obj.optLong("dueDateEpochDay")
             taskDao.upsert(
@@ -1045,7 +1595,7 @@ class BackupManager(private val context: Context) {
                     dueDateEpochDay = dueVal,
                     recurrence = rec,
                     completed = obj.optBoolean("completed", false),
-                    notes = obj.optString("notes", ""),
+                    notes = notesVal,
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                 )
             )
@@ -1054,10 +1604,16 @@ class BackupManager(private val context: Context) {
 
         var restoredIdeas = 0
         val ideasArr = root.optJSONArray("ideas") ?: JSONArray()
+        val existingIdeaTexts = ideaDao.getAllSnapshot()
+            .map { it.text.trim() }
+            .toMutableSet()
         for (i in 0 until ideasArr.length()) {
             val obj = ideasArr.optJSONObject(i) ?: continue
             val text = obj.optString("text").trim()
             if (text.isEmpty()) continue
+            if (existingIdeaTexts.contains(text)) continue
+            existingIdeaTexts.add(text)
+
             val status = runCatching { TranscriptionStatus.valueOf(obj.optString("transcriptionStatus")) }.getOrDefault(TranscriptionStatus.NONE)
             val durVal = if (obj.isNull("audioDurationSec")) null else obj.optInt("audioDurationSec")
             ideaDao.upsert(
@@ -1076,10 +1632,18 @@ class BackupManager(private val context: Context) {
 
         var restoredCp = 0
         val cpArr = root.optJSONArray("commonplace") ?: JSONArray()
+        val existingCpKeys = cpDao.getAllWithTagsSnapshot()
+            .map { "${it.entry.author.trim().lowercase()}::${it.entry.text.trim()}" }
+            .toMutableSet()
         for (i in 0 until cpArr.length()) {
             val obj = cpArr.optJSONObject(i) ?: continue
             val text = obj.optString("text")
             if (text.isBlank()) continue
+            val authorVal = obj.optString("author", "Unknown").trim().ifEmpty { "Unknown" }
+            val dedupeKey = "${authorVal.lowercase()}::${text.trim()}"
+            if (existingCpKeys.contains(dedupeKey)) continue
+            existingCpKeys.add(dedupeKey)
+
             val tagIds = mutableListOf<Long>()
             val tagsArr = obj.optJSONArray("tagCategoryNames") ?: JSONArray()
             for (t in 0 until tagsArr.length()) {
@@ -1092,7 +1656,7 @@ class BackupManager(private val context: Context) {
                 CommonplaceEntryEntity(
                     text = text,
                     isPoem = obj.optBoolean("isPoem", false),
-                    author = obj.optString("author", "Unknown"),
+                    author = authorVal,
                     source = obj.optString("source", ""),
                     marginalia = obj.optString("marginalia", ""),
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
@@ -1986,22 +2550,27 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     fun saveTask(task: TaskEntity) = viewModelScope.launch {
         if (task.title.isBlank()) return@launch
         db.taskDao().upsert(task.copy(title = task.title.trim(), notes = task.notes.trim()))
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun toggleTask(task: TaskEntity) = viewModelScope.launch {
         db.taskDao().toggleTaskCompletion(task)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
         db.taskDao().delete(task)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun uncheckCompletedTasks(categoryId: Long?) = viewModelScope.launch {
         db.taskDao().uncheckCompleted(categoryId)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun clearCompletedTasks(categoryId: Long?) = viewModelScope.launch {
         db.taskDao().clearCompleted(categoryId)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     // --- Ideas ---
@@ -2052,8 +2621,8 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
         runWhisperForIdea(pending, prefixNote = "")
     }
 
-    private fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) = viewModelScope.launch {
-        val path = idea.audioFilePath ?: return@launch
+    private suspend fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) {
+        val path = idea.audioFilePath ?: return
         try {
             val transcript = whisper.transcribeWav(path)
             val finalText = when {
@@ -2119,10 +2688,12 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
             marginalia = entry.marginalia.trim()
         )
         db.commonplaceDao().saveEntryWithTags(cleaned, tagIds)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 
     fun deleteCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
         db.commonplaceDao().deleteEntry(entry)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
     }
 }
 """
@@ -2187,12 +2758,21 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+data class WidgetLaunchAction(
+    val type: String, // "VOICE" | "NEW_TASK" | "COMMONPLACE"
+    val categoryId: Long? = null,
+    val commonplaceId: Long? = null,
+    val nonce: Long = 0L
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocusApp(
     viewModel: LocusViewModel,
     sharedText: String? = null,
-    onConsumeSharedText: () -> Unit = {}
+    onConsumeSharedText: () -> Unit = {},
+    widgetAction: WidgetLaunchAction? = null,
+    onConsumeWidgetAction: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val userPrefs by viewModel.userPrefs.collectAsStateWithLifecycle()
@@ -2252,13 +2832,6 @@ fun LocusApp(
         else toast("Microphone permission is needed for voice memos")
     }
 
-    fun launchVoiceRecorder() {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) showVoiceRecorder = true
-        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-    }
-
     fun runOcrOnUri(uri: Uri) {
         ocrLoading = true
         OcrProcessor.recognizeUri(
@@ -2296,6 +2869,44 @@ fun LocusApp(
         val uri = OcrProcessor.createTempCaptureUri(context)
         pendingCameraUri = uri
         takePictureLauncher.launch(uri)
+    }
+
+    fun launchVoiceRecorder() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) showVoiceRecorder = true
+        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    LaunchedEffect(sharedText) {
+        if (!sharedText.isNullOrBlank()) {
+            cpFabMenuOpen = false
+        }
+    }
+
+    LaunchedEffect(widgetAction) {
+        val action = widgetAction ?: return@LaunchedEffect
+        when (action.type) {
+            "VOICE" -> {
+                activeModule = AppModule.IDEAS
+                launchVoiceRecorder()
+            }
+            "NEW_TASK" -> {
+                activeModule = AppModule.TASKS
+                if (action.categoryId != null && action.categoryId != -1L) {
+                    selectedTaskCatId = action.categoryId
+                }
+                editingTask = null
+                showTaskSheet = true
+            }
+            "COMMONPLACE" -> {
+                activeModule = AppModule.COMMONPLACE
+                if (action.commonplaceId != null && action.commonplaceId != -1L) {
+                    viewingCpId = action.commonplaceId
+                }
+            }
+        }
+        onConsumeWidgetAction()
     }
 
     LocusTheme(
@@ -2706,6 +3317,9 @@ fun LocusApp(
         // --- IDEA DETAIL FULL SCREEN ---
         viewingIdeaId?.let { id ->
             val idea = ideas.find { it.id == id }
+            if (idea == null) {
+                LaunchedEffect(id, ideas) { viewingIdeaId = null }
+            }
             if (idea != null) {
                 IdeaDetailScreen(
                     idea = idea,
@@ -2769,6 +3383,9 @@ fun LocusApp(
         // --- COMMONPLACE READER FULL SCREEN ---
         viewingCpId?.let { id ->
             val item = commonplaceEntries.find { it.entry.id == id }
+            if (item == null) {
+                LaunchedEffect(id, commonplaceEntries) { viewingCpId = null }
+            }
             if (item != null) {
                 CommonplaceReaderScreen(
                     item = item,
@@ -4788,35 +5405,73 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.locus.app.ui.LocusApp
 import com.locus.app.ui.LocusViewModel
+import com.locus.app.ui.WidgetLaunchAction
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val ACTION_OPEN_VOICE_RECORDER = "com.locus.app.action.OPEN_VOICE_RECORDER"
+        const val ACTION_OPEN_NEW_TASK = "com.locus.app.action.OPEN_NEW_TASK"
+        const val ACTION_OPEN_COMMONPLACE = "com.locus.app.action.OPEN_COMMONPLACE"
+        const val EXTRA_CATEGORY_ID = "extra_category_id"
+        const val EXTRA_COMMONPLACE_ID = "extra_commonplace_id"
+    }
+
     private var incomingSharedText by mutableStateOf<String?>(null)
+    private var incomingWidgetAction by mutableStateOf<WidgetLaunchAction?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleShareIntent(intent)
+        handleIntent(intent)
         enableEdgeToEdge()
         setContent {
             val vm: LocusViewModel = viewModel()
             LocusApp(
                 viewModel = vm,
                 sharedText = incomingSharedText,
-                onConsumeSharedText = { incomingSharedText = null }
+                onConsumeSharedText = { incomingSharedText = null },
+                widgetAction = incomingWidgetAction,
+                onConsumeWidgetAction = { incomingWidgetAction = null }
             )
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShareIntent(intent)
+        handleIntent(intent)
     }
 
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-            if (!text.isNullOrBlank()) {
-                incomingSharedText = text
+    private fun handleIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type == "text/plain") {
+                    val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                    if (!text.isNullOrBlank()) {
+                        incomingSharedText = text
+                    }
+                }
+            }
+            ACTION_OPEN_VOICE_RECORDER -> {
+                incomingWidgetAction = WidgetLaunchAction(
+                    type = "VOICE",
+                    nonce = System.nanoTime()
+                )
+            }
+            ACTION_OPEN_NEW_TASK -> {
+                val catId = intent.getLongExtra(EXTRA_CATEGORY_ID, -1L)
+                incomingWidgetAction = WidgetLaunchAction(
+                    type = "NEW_TASK",
+                    categoryId = catId,
+                    nonce = System.nanoTime()
+                )
+            }
+            ACTION_OPEN_COMMONPLACE -> {
+                val cpId = intent.getLongExtra(EXTRA_COMMONPLACE_ID, -1L)
+                incomingWidgetAction = WidgetLaunchAction(
+                    type = "COMMONPLACE",
+                    commonplaceId = cpId,
+                    nonce = System.nanoTime()
+                )
             }
         }
     }
@@ -4834,15 +5489,18 @@ def main() -> None:
         target = root / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
+        if rel_path.endswith(".sh"):
+            target.chmod(0o755)
         created += 1
         print(f"  ✓ {rel_path}")
 
-    print(f"\nGenerated {created} files for Locus (Phase 2B) in {root}")
+    print(f"\nGenerated {created} files for Locus (Phase 3B) in {root}")
     print("\nNext steps in GitHub Codespaces:")
-    print("  1. git add .")
-    print('  2. git commit -m "Phase 2B: On-device Whisper small.en transcription"')
-    print("  3. git push origin main")
-    print("\nThen open the Actions tab on GitHub to download locus-debug-apk for your Pixel 9!")
+    print("  1. bash scripts/setup_signing_secrets.sh   # one-time permanent signing key setup")
+    print("  2. git add .")
+    print('  3. git commit -m "Phase 3B: Widgets, Quick Settings tile & automated signing"')
+    print("  4. git push origin main")
+    print("\nThen open the Actions tab on GitHub to download locus-release-apk for your Pixel 9!")
 
 
 if __name__ == "__main__":

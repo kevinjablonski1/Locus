@@ -217,10 +217,18 @@ class BackupManager(private val context: Context) {
 
         var restoredTasks = 0
         val tasksArr = root.optJSONArray("tasks") ?: JSONArray()
+        val existingTaskTitles = taskDao.getAllSnapshot()
+            .map { "${it.title.trim().lowercase()}::${it.notes.trim().lowercase()}" }
+            .toMutableSet()
         for (i in 0 until tasksArr.length()) {
             val obj = tasksArr.optJSONObject(i) ?: continue
             val title = obj.optString("title").trim()
             if (title.isEmpty()) continue
+            val notesVal = obj.optString("notes", "").trim()
+            val taskDedupeKey = "${title.lowercase()}::${notesVal.lowercase()}"
+            if (existingTaskTitles.contains(taskDedupeKey)) continue
+            existingTaskTitles.add(taskDedupeKey)
+
             val rec = runCatching { RecurrenceRule.valueOf(obj.optString("recurrence")) }.getOrDefault(RecurrenceRule.NONE)
             val dueVal = if (obj.isNull("dueDateEpochDay")) null else obj.optLong("dueDateEpochDay")
             taskDao.upsert(
@@ -230,7 +238,7 @@ class BackupManager(private val context: Context) {
                     dueDateEpochDay = dueVal,
                     recurrence = rec,
                     completed = obj.optBoolean("completed", false),
-                    notes = obj.optString("notes", ""),
+                    notes = notesVal,
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                 )
             )
@@ -239,10 +247,16 @@ class BackupManager(private val context: Context) {
 
         var restoredIdeas = 0
         val ideasArr = root.optJSONArray("ideas") ?: JSONArray()
+        val existingIdeaTexts = ideaDao.getAllSnapshot()
+            .map { it.text.trim() }
+            .toMutableSet()
         for (i in 0 until ideasArr.length()) {
             val obj = ideasArr.optJSONObject(i) ?: continue
             val text = obj.optString("text").trim()
             if (text.isEmpty()) continue
+            if (existingIdeaTexts.contains(text)) continue
+            existingIdeaTexts.add(text)
+
             val status = runCatching { TranscriptionStatus.valueOf(obj.optString("transcriptionStatus")) }.getOrDefault(TranscriptionStatus.NONE)
             val durVal = if (obj.isNull("audioDurationSec")) null else obj.optInt("audioDurationSec")
             ideaDao.upsert(
@@ -261,10 +275,18 @@ class BackupManager(private val context: Context) {
 
         var restoredCp = 0
         val cpArr = root.optJSONArray("commonplace") ?: JSONArray()
+        val existingCpKeys = cpDao.getAllWithTagsSnapshot()
+            .map { "${it.entry.author.trim().lowercase()}::${it.entry.text.trim()}" }
+            .toMutableSet()
         for (i in 0 until cpArr.length()) {
             val obj = cpArr.optJSONObject(i) ?: continue
             val text = obj.optString("text")
             if (text.isBlank()) continue
+            val authorVal = obj.optString("author", "Unknown").trim().ifEmpty { "Unknown" }
+            val dedupeKey = "${authorVal.lowercase()}::${text.trim()}"
+            if (existingCpKeys.contains(dedupeKey)) continue
+            existingCpKeys.add(dedupeKey)
+
             val tagIds = mutableListOf<Long>()
             val tagsArr = obj.optJSONArray("tagCategoryNames") ?: JSONArray()
             for (t in 0 until tagsArr.length()) {
@@ -277,7 +299,7 @@ class BackupManager(private val context: Context) {
                 CommonplaceEntryEntity(
                     text = text,
                     isPoem = obj.optBoolean("isPoem", false),
-                    author = obj.optString("author", "Unknown"),
+                    author = authorVal,
                     source = obj.optString("source", ""),
                     marginalia = obj.optString("marginalia", ""),
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())

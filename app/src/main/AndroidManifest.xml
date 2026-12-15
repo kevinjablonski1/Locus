@@ -39,6 +39,44 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Pixel 9 Quick Settings Tile: Record Idea (Locus) -->
+        <service
+            android:name=".tiles.RecordIdeaTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_mic"
+            android:label="Record Idea"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Pixel 9 Home Screen Widget 1: Tasks / Shopping List -->
+        <receiver
+            android:name=".widgets.LocusTasksWidgetReceiver"
+            android:label="Locus Tasks"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_tasks_info" />
+        </receiver>
+
+        <!-- Pixel 9 Home Screen Widget 2: Commonplace Passage -->
+        <receiver
+            android:name=".widgets.LocusCommonplaceWidgetReceiver"
+            android:label="Locus Commonplace"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_commonplace_info" />
+        </receiver>
     </application>
 
 </manifest>

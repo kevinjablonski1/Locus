@@ -3,9 +3,12 @@ package com.locus.app.data.preferences
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "locus_prefs")
@@ -35,7 +38,9 @@ class LocusPreferences(private val context: Context) {
     private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
     private val KEY_BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
     private val KEY_WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
-    private val KEY_LAST_BACKUP_MS = androidx.datastore.preferences.core.longPreferencesKey("last_backup_ms")
+    private val KEY_LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
+    private val KEY_WIDGET_TASK_CAT_ID = longPreferencesKey("widget_task_cat_id")
+    private val KEY_WIDGET_CP_INDEX = intPreferencesKey("widget_cp_index")
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
         val dark = prefs[KEY_DARK_MODE] ?: false
@@ -74,5 +79,24 @@ class LocusPreferences(private val context: Context) {
 
     suspend fun setLastBackupEpochMs(epochMs: Long) {
         context.dataStore.edit { it[KEY_LAST_BACKUP_MS] = epochMs }
+    }
+
+    suspend fun setWidgetTaskCategoryId(categoryId: Long?) {
+        context.dataStore.edit {
+            if (categoryId == null) it.remove(KEY_WIDGET_TASK_CAT_ID)
+            else it[KEY_WIDGET_TASK_CAT_ID] = categoryId
+        }
+    }
+
+    suspend fun getWidgetTaskCategoryId(): Long? {
+        return context.dataStore.data.map { it[KEY_WIDGET_TASK_CAT_ID] }.first()
+    }
+
+    suspend fun setWidgetCommonplaceIndex(index: Int) {
+        context.dataStore.edit { it[KEY_WIDGET_CP_INDEX] = index }
+    }
+
+    suspend fun getWidgetCommonplaceIndex(): Int {
+        return context.dataStore.data.map { it[KEY_WIDGET_CP_INDEX] ?: 0 }.first()
     }
 }
