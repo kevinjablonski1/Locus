@@ -7,14 +7,19 @@ import com.locus.app.data.local.*
 import com.locus.app.data.preferences.FontScaleOption
 import com.locus.app.data.preferences.LocusPreferences
 import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.media.VoiceMemoPlayer
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.LocalDate
 
 class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = LocusDatabase.getInstance(application)
     private val prefs = LocusPreferences(application)
+    private val player = VoiceMemoPlayer()
+
+    val playingIdeaId: StateFlow<Long?> = player.playingIdeaId
 
     val userPrefs: StateFlow<UserPrefs> = prefs.userPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
@@ -30,6 +35,19 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     val commonplaceEntries: StateFlow<List<CommonplaceEntryWithTags>> = db.commonplaceDao().observeAllWithTags()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- Audio Playback ---
+    fun toggleAudioPlayback(idea: IdeaEntity) {
+        val path = idea.audioFilePath ?: return
+        player.togglePlay(idea.id, path)
+    }
+
+    fun rewindAudio10s() = player.rewind10s()
+
+    override fun onCleared() {
+        player.stop()
+        super.onCleared()
+    }
 
     // --- Preferences ---
     fun setDarkMode(enabled: Boolean) = viewModelScope.launch { prefs.setDarkMode(enabled) }
@@ -87,8 +105,27 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Ideas ---
     fun saveIdea(idea: IdeaEntity) = viewModelScope.launch {
-        if (idea.text.isBlank()) return@launch
+        if (idea.text.isBlank() && idea.audioFilePath.isNullOrBlank()) return@launch
         db.ideaDao().upsert(idea.copy(text = idea.text.trim()))
+    }
+
+    fun saveVoiceIdea(filePath: String, durationSec: Int, categoryId: Long?, noteText: String = "") = viewModelScope.launch {
+        val fallback = noteText.trim().ifEmpty { "Voice memo (${durationSec}s) — tap to add notes or transcribe in Phase 2B" }
+        db.ideaDao().upsert(
+            IdeaEntity(
+                text = fallback,
+                categoryId = categoryId,
+                audioFilePath = filePath,
+                audioDurationSec = durationSec,
+                transcriptionStatus = TranscriptionStatus.NONE
+            )
+        )
+    }
+
+    fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {
+        if (playingIdeaId.value == idea.id) player.stop()
+        idea.audioFilePath?.let { runCatching { File(it).delete() } }
+        db.ideaDao().upsert(idea.copy(audioFilePath = null, audioDurationSec = null))
     }
 
     fun toggleArchiveIdea(idea: IdeaEntity) = viewModelScope.launch {
@@ -96,6 +133,8 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (playingIdeaId.value == idea.id) player.stop()
+        idea.audioFilePath?.let { runCatching { File(it).delete() } }
         db.ideaDao().delete(idea)
     }
 

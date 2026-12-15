@@ -135,8 +135,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -187,6 +187,9 @@ dependencies {
 
     // DataStore Preferences (Theme & Font Scaling)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // Offline ML Kit Text Recognition (Commonplace OCR)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 """
 
@@ -201,6 +204,8 @@ FILES["app/proguard-rules.pro"] = r"""# Keep Room entities & DAOs
 FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -209,18 +214,41 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
         android:supportsRtl="true"
         android:theme="@style/Theme.Locus">
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Android Share Sheet target for Commonplace & Ideas -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
     </application>
 
 </manifest>
+"""
+
+FILES["app/src/main/res/xml/file_paths.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="ocr_captures" path="ocr/" />
+</paths>
 """
 
 FILES["app/src/main/res/values/strings.xml"] = r"""<resources>
@@ -675,6 +703,300 @@ class LocusPreferences(private val context: Context) {
 """
 
 # ==============================================================================
+# 4B. VOICE MEMO RECORDER (16 kHz MONO WAV) & PLAYBACK + OFFLINE ML KIT OCR
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/media/VoiceMemoManager.kt"] = r"""package com.locus.app.media
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import kotlin.concurrent.thread
+import kotlin.math.sqrt
+
+/**
+ * Records 16 kHz, 16-bit, mono PCM WAV files directly into filesDir/voice_memos/.
+ * This is the exact audio format required by on-device Whisper (Phase 2B).
+ */
+class WavAudioRecorder(private val context: Context) {
+    private val sampleRate = 16000
+    private val channelConfig = AudioFormat.CHANNEL_IN_MONO
+    private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+
+    @Volatile private var isRecording = false
+    private var audioRecord: AudioRecord? = null
+    private var recordThread: Thread? = null
+    private var outputFile: File? = null
+    private var startTimeMs: Long = 0L
+
+    private val _amplitude = MutableStateFlow(0f)
+    val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        if (isRecording) return false
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+        if (minBuf <= 0) return false
+        val bufferSize = maxOf(minBuf * 2, 4096)
+
+        val dir = File(context.filesDir, "voice_memos").apply { mkdirs() }
+        val file = File(dir, "memo_${System.currentTimeMillis()}.wav")
+        outputFile = file
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            sampleRate,
+            channelConfig,
+            audioFormat,
+            bufferSize
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return false
+        }
+
+        audioRecord = recorder
+        isRecording = true
+        startTimeMs = System.currentTimeMillis()
+        recorder.startRecording()
+
+        recordThread = thread(start = true, name = "LocusWavRecorder") {
+            val shortBuf = ShortArray(bufferSize / 2)
+            val byteBuf = ByteArray(bufferSize)
+            var totalAudioBytes = 0L
+
+            try {
+                FileOutputStream(file).use { fos ->
+                    // Reserve 44 bytes for the WAV header
+                    fos.write(ByteArray(44))
+                    while (isRecording) {
+                        val read = recorder.read(shortBuf, 0, shortBuf.size)
+                        if (read > 0) {
+                            var sumSq = 0.0
+                            for (i in 0 until read) {
+                                val s = shortBuf[i].toInt()
+                                sumSq += s * s
+                                byteBuf[i * 2] = (s and 0xFF).toByte()
+                                byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                            }
+                            fos.write(byteBuf, 0, read * 2)
+                            totalAudioBytes += (read * 2)
+                            val rms = sqrt(sumSq / read).toFloat()
+                            _amplitude.value = (rms / 12000f).coerceIn(0f, 1f)
+                        }
+                    }
+                }
+                writeWavHeader(file, totalAudioBytes)
+            } catch (_: Exception) {
+                file.delete()
+            } finally {
+                _amplitude.value = 0f
+            }
+        }
+        return true
+    }
+
+    fun stopAndSave(): Pair<String, Int>? {
+        if (!isRecording) return null
+        isRecording = false
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {
+        }
+        audioRecord?.release()
+        audioRecord = null
+        recordThread?.join(1500)
+        recordThread = null
+
+        val durationSec = maxOf(1, ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt())
+        val file = outputFile
+        return if (file != null && file.exists() && file.length() > 44) {
+            file.absolutePath to durationSec
+        } else {
+            file?.delete()
+            null
+        }
+    }
+
+    fun cancel() {
+        isRecording = false
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {
+        }
+        audioRecord?.release()
+        audioRecord = null
+        recordThread?.join(1000)
+        recordThread = null
+        outputFile?.delete()
+        outputFile = null
+    }
+
+    private fun writeWavHeader(file: File, totalAudioLen: Long) {
+        val totalDataLen = totalAudioLen + 36
+        val byteRate = sampleRate * 1 * 16 / 8
+        val header = ByteArray(44)
+
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        header[4] = (totalDataLen and 0xff).toByte()
+        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
+        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
+        header[20] = 1; header[21] = 0 // PCM
+        header[22] = 1; header[23] = 0 // Mono
+        header[24] = (sampleRate and 0xff).toByte()
+        header[25] = ((sampleRate shr 8) and 0xff).toByte()
+        header[26] = ((sampleRate shr 16) and 0xff).toByte()
+        header[27] = ((sampleRate shr 24) and 0xff).toByte()
+        header[28] = (byteRate and 0xff).toByte()
+        header[29] = ((byteRate shr 8) and 0xff).toByte()
+        header[30] = ((byteRate shr 16) and 0xff).toByte()
+        header[31] = ((byteRate shr 24) and 0xff).toByte()
+        header[32] = 2; header[33] = 0 // block align
+        header[34] = 16; header[35] = 0 // bits per sample
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        header[40] = (totalAudioLen and 0xff).toByte()
+        header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
+        header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
+        header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
+
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.seek(0)
+            raf.write(header)
+        }
+    }
+}
+
+class VoiceMemoPlayer {
+    private var mediaPlayer: MediaPlayer? = null
+
+    private val _playingIdeaId = MutableStateFlow<Long?>(null)
+    val playingIdeaId: StateFlow<Long?> = _playingIdeaId.asStateFlow()
+
+    fun togglePlay(ideaId: Long, filePath: String) {
+        if (_playingIdeaId.value == ideaId) {
+            stop()
+            return
+        }
+        stop()
+        val file = File(filePath)
+        if (!file.exists()) return
+        try {
+            val mp = MediaPlayer().apply {
+                setDataSource(filePath)
+                setOnCompletionListener {
+                    stop()
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = mp
+            _playingIdeaId.value = ideaId
+        } catch (_: Exception) {
+            stop()
+        }
+    }
+
+    fun rewind10s() {
+        val mp = mediaPlayer ?: return
+        try {
+            val target = (mp.currentPosition - 10_000).coerceAtLeast(0)
+            mp.seekTo(target)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stop() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        mediaPlayer?.release()
+        mediaPlayer = null
+        _playingIdeaId.value = null
+    }
+}
+
+fun formatSeconds(sec: Int?): String {
+    val total = (sec ?: 0).coerceAtLeast(0)
+    val m = total / 60
+    val s = total % 60
+    return "$m:${s.toString().padStart(2, '0')}"
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/ocr/OcrProcessor.kt"] = r"""package com.locus.app.ocr
+
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.FileProvider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
+
+data class OcrBlock(
+    val id: Int,
+    val proseText: String,
+    val linePreservedText: String
+)
+
+object OcrProcessor {
+    fun createTempCaptureUri(context: Context): Uri {
+        val dir = File(context.cacheDir, "ocr").apply { mkdirs() }
+        val file = File(dir, "page_${System.currentTimeMillis()}.jpg")
+        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }
+
+    fun recognizeUri(
+        context: Context,
+        uri: Uri,
+        onResult: (List<OcrBlock>) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        try {
+            val image = InputImage.fromFilePath(context, uri)
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    val blocks = visionText.textBlocks.mapIndexedNotNull { idx, block ->
+                        val lines = block.lines.map { it.text.trim() }.filter { it.isNotEmpty() }
+                        if (lines.isEmpty()) null
+                        else OcrBlock(
+                            id = idx,
+                            proseText = lines.joinToString(" "),
+                            linePreservedText = lines.joinToString("\n")
+                        )
+                    }
+                    onResult(blocks)
+                }
+                .addOnFailureListener { e ->
+                    onError(e.localizedMessage ?: "OCR failed")
+                }
+        } catch (e: Exception) {
+            onError(e.localizedMessage ?: "Could not open image")
+        }
+    }
+}
+"""
+
+# ==============================================================================
 # 5. THEME: WARM MINIMALIST (PAPER & INK / SOFT OLED)
 # ==============================================================================
 
@@ -833,14 +1155,19 @@ import com.locus.app.data.local.*
 import com.locus.app.data.preferences.FontScaleOption
 import com.locus.app.data.preferences.LocusPreferences
 import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.media.VoiceMemoPlayer
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.LocalDate
 
 class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = LocusDatabase.getInstance(application)
     private val prefs = LocusPreferences(application)
+    private val player = VoiceMemoPlayer()
+
+    val playingIdeaId: StateFlow<Long?> = player.playingIdeaId
 
     val userPrefs: StateFlow<UserPrefs> = prefs.userPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
@@ -856,6 +1183,19 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     val commonplaceEntries: StateFlow<List<CommonplaceEntryWithTags>> = db.commonplaceDao().observeAllWithTags()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- Audio Playback ---
+    fun toggleAudioPlayback(idea: IdeaEntity) {
+        val path = idea.audioFilePath ?: return
+        player.togglePlay(idea.id, path)
+    }
+
+    fun rewindAudio10s() = player.rewind10s()
+
+    override fun onCleared() {
+        player.stop()
+        super.onCleared()
+    }
 
     // --- Preferences ---
     fun setDarkMode(enabled: Boolean) = viewModelScope.launch { prefs.setDarkMode(enabled) }
@@ -913,8 +1253,27 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Ideas ---
     fun saveIdea(idea: IdeaEntity) = viewModelScope.launch {
-        if (idea.text.isBlank()) return@launch
+        if (idea.text.isBlank() && idea.audioFilePath.isNullOrBlank()) return@launch
         db.ideaDao().upsert(idea.copy(text = idea.text.trim()))
+    }
+
+    fun saveVoiceIdea(filePath: String, durationSec: Int, categoryId: Long?, noteText: String = "") = viewModelScope.launch {
+        val fallback = noteText.trim().ifEmpty { "Voice memo (${durationSec}s) — tap to add notes or transcribe in Phase 2B" }
+        db.ideaDao().upsert(
+            IdeaEntity(
+                text = fallback,
+                categoryId = categoryId,
+                audioFilePath = filePath,
+                audioDurationSec = durationSec,
+                transcriptionStatus = TranscriptionStatus.NONE
+            )
+        )
+    }
+
+    fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {
+        if (playingIdeaId.value == idea.id) player.stop()
+        idea.audioFilePath?.let { runCatching { File(it).delete() } }
+        db.ideaDao().upsert(idea.copy(audioFilePath = null, audioDurationSec = null))
     }
 
     fun toggleArchiveIdea(idea: IdeaEntity) = viewModelScope.launch {
@@ -922,6 +1281,8 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (playingIdeaId.value == idea.id) player.stop()
+        idea.audioFilePath?.let { runCatching { File(it).delete() } }
         db.ideaDao().delete(idea)
     }
 
@@ -964,6 +1325,11 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
 FILES["app/src/main/java/com/locus/app/ui/LocusApp.kt"] = r"""package com.locus.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -987,6 +1353,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -995,10 +1362,17 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.locus.app.data.local.*
 import com.locus.app.data.preferences.FontScaleOption
+import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.media.WavAudioRecorder
+import com.locus.app.media.formatSeconds
+import com.locus.app.ocr.OcrBlock
+import com.locus.app.ocr.OcrProcessor
 import com.locus.app.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -1007,12 +1381,18 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LocusApp(viewModel: LocusViewModel) {
+fun LocusApp(
+    viewModel: LocusViewModel,
+    sharedText: String? = null,
+    onConsumeSharedText: () -> Unit = {}
+) {
+    val context = LocalContext.current
     val userPrefs by viewModel.userPrefs.collectAsStateWithLifecycle()
     val allCategories by viewModel.allCategories.collectAsStateWithLifecycle()
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val ideas by viewModel.ideas.collectAsStateWithLifecycle()
     val commonplaceEntries by viewModel.commonplaceEntries.collectAsStateWithLifecycle()
+    val playingIdeaId by viewModel.playingIdeaId.collectAsStateWithLifecycle()
 
     var activeModule by remember { mutableStateOf(AppModule.TASKS) }
     var selectedTaskCatId by remember { mutableStateOf<Long?>(null) }
@@ -1021,17 +1401,27 @@ fun LocusApp(viewModel: LocusViewModel) {
 
     var showArchivedIdeas by remember { mutableStateOf(false) }
     var completedExpanded by remember { mutableStateOf(true) }
+    var cpFabMenuOpen by remember { mutableStateOf(false) }
 
     // Active Overlays / Modals
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showTaskSheet by remember { mutableStateOf(false) }
 
     var showNewIdeaSheet by remember { mutableStateOf(false) }
+    var prefillIdeaText by remember { mutableStateOf("") }
+    var showVoiceRecorder by remember { mutableStateOf(false) }
     var viewingIdeaId by remember { mutableStateOf<Long?>(null) }
 
     var viewingCpId by remember { mutableStateOf<Long?>(null) }
     var editingCp by remember { mutableStateOf<CommonplaceEntryWithTags?>(null) }
+    var prefillCpText by remember { mutableStateOf("") }
+    var prefillCpIsPoem by remember { mutableStateOf(false) }
     var showCpEditor by remember { mutableStateOf(false) }
+
+    // OCR state
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var ocrBlocks by remember { mutableStateOf<List<OcrBlock>?>(null) }
+    var ocrLoading by remember { mutableStateOf(false) }
 
     var showSearch by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -1041,6 +1431,60 @@ fun LocusApp(viewModel: LocusViewModel) {
     fun toast(msg: String) = scope.launch {
         snackbarHostState.currentSnackbarData?.dismiss()
         snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+    }
+
+    // --- Runtime Permission & Activity Launchers ---
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showVoiceRecorder = true
+        else toast("Microphone permission is needed for voice memos")
+    }
+
+    fun launchVoiceRecorder() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) showVoiceRecorder = true
+        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    fun runOcrOnUri(uri: Uri) {
+        ocrLoading = true
+        OcrProcessor.recognizeUri(
+            context = context,
+            uri = uri,
+            onResult = { blocks ->
+                ocrLoading = false
+                if (blocks.isEmpty()) toast("No text detected in photo")
+                else ocrBlocks = blocks
+            },
+            onError = { err ->
+                ocrLoading = false
+                toast(err)
+            }
+        )
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            runOcrOnUri(uri)
+        }
+    }
+
+    val pickPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) runOcrOnUri(uri)
+    }
+
+    fun startCameraOcr() {
+        cpFabMenuOpen = false
+        val uri = OcrProcessor.createTempCaptureUri(context)
+        pendingCameraUri = uri
+        takePictureLauncher.launch(uri)
     }
 
     LocusTheme(
@@ -1153,25 +1597,76 @@ fun LocusApp(viewModel: LocusViewModel) {
                 }
             },
             floatingActionButton = {
-                FloatingActionButton(
-                    onClick = {
-                        when (activeModule) {
-                            AppModule.TASKS -> {
-                                editingTask = null
-                                showTaskSheet = true
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (activeModule == AppModule.IDEAS) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                prefillIdeaText = ""
+                                showNewIdeaSheet = true
+                            },
+                            containerColor = colors.bgSurface,
+                            contentColor = colors.textPrimary,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Type Idea")
+                        }
+                        FloatingActionButton(
+                            onClick = { launchVoiceRecorder() },
+                            containerColor = colors.accentIdeas,
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Rounded.Mic, contentDescription = "Record Voice Idea")
+                        }
+                    } else if (activeModule == AppModule.COMMONPLACE) {
+                        if (cpFabMenuOpen) {
+                            FabMenuPill("Scan Page (Camera OCR)", Icons.Rounded.CameraAlt) { startCameraOcr() }
+                            FabMenuPill("Pick Photo (OCR)", Icons.Rounded.PhotoLibrary) {
+                                cpFabMenuOpen = false
+                                pickPhotoLauncher.launch("image/*")
                             }
-                            AppModule.IDEAS -> showNewIdeaSheet = true
-                            AppModule.COMMONPLACE -> {
+                            FabMenuPill("Type Passage", Icons.Rounded.Edit) {
+                                cpFabMenuOpen = false
                                 editingCp = null
+                                prefillCpText = ""
+                                prefillCpIsPoem = false
+                                showCpEditor = true
+                            }
+                            FabMenuPill("Add Poem", Icons.Rounded.AutoStories) {
+                                cpFabMenuOpen = false
+                                editingCp = null
+                                prefillCpText = ""
+                                prefillCpIsPoem = true
                                 showCpEditor = true
                             }
                         }
-                    },
-                    containerColor = accent,
-                    contentColor = Color.White,
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add")
+                        FloatingActionButton(
+                            onClick = { cpFabMenuOpen = !cpFabMenuOpen },
+                            containerColor = colors.accentCommonplace,
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(
+                                if (cpFabMenuOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                                contentDescription = "Add Commonplace Entry"
+                            )
+                        }
+                    } else {
+                        FloatingActionButton(
+                            onClick = {
+                                editingTask = null
+                                showTaskSheet = true
+                            },
+                            containerColor = accent,
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add Task")
+                        }
+                    }
                 }
             },
             bottomBar = {
@@ -1189,7 +1684,10 @@ fun LocusApp(viewModel: LocusViewModel) {
                         val modAccent = colors.accentFor(mod)
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { activeModule = mod },
+                            onClick = {
+                                cpFabMenuOpen = false
+                                activeModule = mod
+                            },
                             icon = { Icon(icon, contentDescription = label) },
                             label = { Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) },
                             colors = NavigationBarItemDefaults.colors(
@@ -1241,7 +1739,9 @@ fun LocusApp(viewModel: LocusViewModel) {
                         categories = allCategories.filter { it.module == AppModule.IDEAS },
                         selectedCatId = selectedIdeaCatId,
                         showArchived = showArchivedIdeas,
+                        playingIdeaId = playingIdeaId,
                         onToggleShowArchived = { showArchivedIdeas = !showArchivedIdeas },
+                        onTogglePlay = { viewModel.toggleAudioPlayback(it) },
                         onOpenIdea = { viewingIdeaId = it.id }
                     )
 
@@ -1250,6 +1750,91 @@ fun LocusApp(viewModel: LocusViewModel) {
                         selectedCatId = selectedCpCatId,
                         onOpenEntry = { viewingCpId = it.entry.id }
                     )
+                }
+
+                if (ocrLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp, color = colors.accentCommonplace)
+                                Text("Scanning page offline…", color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- ANDROID SHARE SHEET CHOOSER ---
+        if (!sharedText.isNullOrBlank()) {
+            ModalBottomSheet(
+                onDismissRequest = onConsumeSharedText,
+                containerColor = colors.bgSurface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("Save Shared Text to Locus", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgSurfaceAlt,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = sharedText,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis,
+                            color = colors.textSecondary,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                val text = sharedText
+                                onConsumeSharedText()
+                                activeModule = AppModule.COMMONPLACE
+                                editingCp = null
+                                prefillCpText = text
+                                prefillCpIsPoem = false
+                                showCpEditor = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Commonplace")
+                        }
+                        Button(
+                            onClick = {
+                                val text = sharedText
+                                onConsumeSharedText()
+                                activeModule = AppModule.IDEAS
+                                prefillIdeaText = text
+                                showNewIdeaSheet = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Ideas")
+                        }
+                    }
                 }
             }
         }
@@ -1279,6 +1864,7 @@ fun LocusApp(viewModel: LocusViewModel) {
         if (showNewIdeaSheet) {
             val ideaCats = allCategories.filter { it.module == AppModule.IDEAS }
             NewIdeaSheet(
+                initialText = prefillIdeaText,
                 categories = ideaCats,
                 defaultCatId = selectedIdeaCatId ?: ideaCats.firstOrNull()?.id,
                 onDismiss = { showNewIdeaSheet = false },
@@ -1290,6 +1876,21 @@ fun LocusApp(viewModel: LocusViewModel) {
             )
         }
 
+        // --- VOICE MEMO RECORDER SHEET ---
+        if (showVoiceRecorder) {
+            val ideaCats = allCategories.filter { it.module == AppModule.IDEAS }
+            VoiceRecorderSheet(
+                categories = ideaCats,
+                defaultCatId = selectedIdeaCatId ?: ideaCats.firstOrNull()?.id,
+                onDismiss = { showVoiceRecorder = false },
+                onSave = { path, sec, catId, note ->
+                    viewModel.saveVoiceIdea(path, sec, catId, note)
+                    showVoiceRecorder = false
+                    toast("Voice memo saved (${formatSeconds(sec)})")
+                }
+            )
+        }
+
         // --- IDEA DETAIL FULL SCREEN ---
         viewingIdeaId?.let { id ->
             val idea = ideas.find { it.id == id }
@@ -1297,6 +1898,13 @@ fun LocusApp(viewModel: LocusViewModel) {
                 IdeaDetailScreen(
                     idea = idea,
                     categories = allCategories.filter { it.module == AppModule.IDEAS },
+                    isPlaying = playingIdeaId == idea.id,
+                    onTogglePlay = { viewModel.toggleAudioPlayback(idea) },
+                    onRewind10s = { viewModel.rewindAudio10s() },
+                    onDeleteAudio = {
+                        viewModel.deleteIdeaAudio(idea)
+                        toast("Audio deleted, text kept")
+                    },
                     onBack = { viewingIdeaId = null },
                     onSave = { updated ->
                         viewModel.saveIdea(updated)
@@ -1322,6 +1930,25 @@ fun LocusApp(viewModel: LocusViewModel) {
             }
         }
 
+        // --- COMMONPLACE OCR BLOCK SELECTION ---
+        ocrBlocks?.let { blocks ->
+            OcrSelectionScreen(
+                blocks = blocks,
+                onCancel = { ocrBlocks = null },
+                onRetake = {
+                    ocrBlocks = null
+                    startCameraOcr()
+                },
+                onExtract = { extractedText, preserveBreaks ->
+                    ocrBlocks = null
+                    editingCp = null
+                    prefillCpText = extractedText
+                    prefillCpIsPoem = preserveBreaks
+                    showCpEditor = true
+                }
+            )
+        }
+
         // --- COMMONPLACE READER FULL SCREEN ---
         viewingCpId?.let { id ->
             val item = commonplaceEntries.find { it.entry.id == id }
@@ -1336,6 +1963,8 @@ fun LocusApp(viewModel: LocusViewModel) {
                     onEdit = {
                         viewingCpId = null
                         editingCp = item
+                        prefillCpText = ""
+                        prefillCpIsPoem = false
                         showCpEditor = true
                     },
                     onDelete = {
@@ -1352,6 +1981,8 @@ fun LocusApp(viewModel: LocusViewModel) {
             val cpCats = allCategories.filter { it.module == AppModule.COMMONPLACE }
             CommonplaceEditorSheet(
                 existing = editingCp,
+                initialText = prefillCpText,
+                initialIsPoem = prefillCpIsPoem,
                 categories = cpCats,
                 defaultTagId = selectedCpCatId,
                 onDismiss = { showCpEditor = false },
@@ -1415,6 +2046,31 @@ fun LocusApp(viewModel: LocusViewModel) {
 /* ============================================================================
    SHARED CHIPS & FORMATTERS
    ============================================================================ */
+
+@Composable
+private fun FabMenuPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    Surface(
+        shape = CircleShape,
+        color = colors.bgSurface,
+        border = BorderStroke(1.dp, colors.border),
+        shadowElevation = 4.dp,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = colors.accentCommonplace, modifier = Modifier.size(18.dp))
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+        }
+    }
+}
 
 @Composable
 private fun CategoryFilterChip(
@@ -1871,7 +2527,7 @@ private fun TaskEditorSheet(
 }
 
 /* ============================================================================
-   MODULE 2: IDEAS FEED, CAPTURE & DETAIL
+   MODULE 2: IDEAS FEED, VOICE RECORDER, CAPTURE & DETAIL
    ============================================================================ */
 
 @Composable
@@ -1880,7 +2536,9 @@ private fun IdeasFeed(
     categories: List<CategoryEntity>,
     selectedCatId: Long?,
     showArchived: Boolean,
+    playingIdeaId: Long?,
     onToggleShowArchived: () -> Unit,
+    onTogglePlay: (IdeaEntity) -> Unit,
     onOpenIdea: (IdeaEntity) -> Unit
 ) {
     val colors = LocalLocusColors.current
@@ -1893,7 +2551,7 @@ private fun IdeasFeed(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (archivedCount > 0 || showArchived) {
@@ -1924,7 +2582,7 @@ private fun IdeasFeed(
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        if (showArchived) "No archived ideas." else "No ideas here yet. Tap + to capture one.",
+                        if (showArchived) "No archived ideas." else "No ideas here yet. Tap the mic or pencil to capture one.",
                         color = colors.textMuted,
                         fontSize = 14.sp
                     )
@@ -1933,6 +2591,7 @@ private fun IdeasFeed(
         } else {
             items(filtered, key = { it.id }) { idea ->
                 val cat = idea.categoryId?.let { catMap[it] }
+                val isPlaying = playingIdeaId == idea.id
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.bgSurface,
@@ -1940,6 +2599,32 @@ private fun IdeasFeed(
                     modifier = Modifier.fillMaxWidth().clickable { onOpenIdea(idea) }
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!idea.audioFilePath.isNullOrBlank()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
+                                modifier = Modifier.clickable { onTogglePlay(idea) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play voice memo",
+                                        tint = if (isPlaying) Color.White else colors.accentIdeas,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (isPlaying) "Playing…" else formatSeconds(idea.audioDurationSec),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isPlaying) Color.White else colors.accentIdeas
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = idea.text,
                             fontSize = (14.5 * scale).sp,
@@ -1970,14 +2655,150 @@ private fun IdeasFeed(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun VoiceRecorderSheet(
+    categories: List<CategoryEntity>,
+    defaultCatId: Long?,
+    onDismiss: () -> Unit,
+    onSave: (String, Int, Long?, String) -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalLocusColors.current
+    val recorder = remember { WavAudioRecorder(context) }
+    val amplitude by recorder.amplitude.collectAsStateWithLifecycle()
+
+    var elapsedSec by remember { mutableStateOf(0) }
+    var catId by remember { mutableStateOf(defaultCatId) }
+    var quickNote by remember { mutableStateOf("") }
+    val barHistory = remember { mutableStateListOf(0.15f, 0.2f, 0.15f, 0.25f, 0.18f, 0.2f, 0.15f, 0.22f, 0.16f, 0.2f, 0.15f) }
+
+    DisposableEffect(Unit) {
+        recorder.start()
+        onDispose { recorder.cancel() }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            elapsedSec++
+        }
+    }
+
+    LaunchedEffect(amplitude) {
+        barHistory.removeAt(0)
+        barHistory.add(amplitude.coerceIn(0.12f, 1f))
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            recorder.cancel()
+            onDismiss()
+        },
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "RECORDING VOICE IDEA (16 kHz WAV)",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.accentIdeas
+            )
+            Text(
+                formatSeconds(elapsedSec),
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+
+            Row(
+                modifier = Modifier.height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                barHistory.forEach { level ->
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height((8 + level * 34).dp)
+                            .clip(CircleShape)
+                            .background(colors.accentIdeas)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("File to Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    categories.forEach { cat ->
+                        CategoryFilterChip(
+                            label = cat.name,
+                            colorHex = cat.colorHex,
+                            selected = catId == cat.id,
+                            accent = colors.accentIdeas,
+                            onClick = { catId = cat.id }
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = quickNote,
+                onValueChange = { quickNote = it },
+                placeholder = { Text("Optional quick title or note…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        recorder.cancel()
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        val saved = recorder.stopAndSave()
+                        if (saved != null) onSave(saved.first, saved.second, catId, quickNote)
+                        else onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    Text("Save Recording")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun NewIdeaSheet(
+    initialText: String = "",
     categories: List<CategoryEntity>,
     defaultCatId: Long?,
     onDismiss: () -> Unit,
     onSave: (String, Long?) -> Unit
 ) {
     val colors = LocalLocusColors.current
-    var text by remember { mutableStateOf("") }
+    var text by remember(initialText) { mutableStateOf(initialText) }
     var catId by remember { mutableStateOf(defaultCatId) }
 
     ModalBottomSheet(
@@ -2032,6 +2853,10 @@ private fun NewIdeaSheet(
 private fun IdeaDetailScreen(
     idea: IdeaEntity,
     categories: List<CategoryEntity>,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit,
+    onRewind10s: () -> Unit,
+    onDeleteAudio: () -> Unit,
     onBack: () -> Unit,
     onSave: (IdeaEntity) -> Unit,
     onToggleArchive: () -> Unit,
@@ -2063,6 +2888,57 @@ private fun IdeaDetailScreen(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (!idea.audioFilePath.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
+                                    modifier = Modifier.clickable(onClick = onTogglePlay)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play",
+                                            tint = if (isPlaying) Color.White else colors.accentIdeas,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            if (isPlaying) "Pause" else formatSeconds(idea.audioDurationSec),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isPlaying) Color.White else colors.accentIdeas
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = onRewind10s, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = colors.textSecondary)
+                                }
+                            }
+                            TextButton(onClick = onDeleteAudio) {
+                                Text("Delete Audio", color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -2118,8 +2994,94 @@ private fun IdeaDetailScreen(
 }
 
 /* ============================================================================
-   MODULE 3: COMMONPLACE FEED, READER & EDITOR
+   MODULE 3: COMMONPLACE FEED, OCR SELECTION, READER & EDITOR
    ============================================================================ */
+
+@Composable
+private fun OcrSelectionScreen(
+    blocks: List<OcrBlock>,
+    onCancel: () -> Unit,
+    onRetake: () -> Unit,
+    onExtract: (String, Boolean) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var selectedIds by remember(blocks) { mutableStateOf(setOfNotNull(blocks.firstOrNull()?.id)) }
+    var preserveLineBreaks by remember { mutableStateOf(false) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = colors.textPrimary)
+                }
+                Text("Tap Passages to Keep", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
+                TextButton(onClick = onRetake) {
+                    Text("Retake", color = colors.accentCommonplace, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            HorizontalDivider(color = colors.border)
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(blocks, key = { it.id }) { block ->
+                    val selected = selectedIds.contains(block.id)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.accentCommonplace.copy(alpha = 0.13f) else colors.bgSurface,
+                        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) colors.accentCommonplace else colors.border),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            selectedIds = if (selected) selectedIds - block.id else selectedIds + block.id
+                        }
+                    ) {
+                        Text(
+                            text = if (preserveLineBreaks) block.linePreservedText else block.proseText,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Preserve Line Breaks (Poems)", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                        Switch(checked = preserveLineBreaks, onCheckedChange = { preserveLineBreaks = it })
+                    }
+                    Button(
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = {
+                            val chosen = blocks.filter { selectedIds.contains(it.id) }
+                            val joined = chosen.joinToString("\n\n") {
+                                if (preserveLineBreaks) it.linePreservedText else it.proseText
+                            }
+                            onExtract(joined, preserveLineBreaks)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Extract ${selectedIds.size} Block(s) to Editor")
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun CommonplaceFeed(
@@ -2314,14 +3276,16 @@ private fun CommonplaceReaderScreen(
 @Composable
 private fun CommonplaceEditorSheet(
     existing: CommonplaceEntryWithTags?,
+    initialText: String = "",
+    initialIsPoem: Boolean = false,
     categories: List<CategoryEntity>,
     defaultTagId: Long?,
     onDismiss: () -> Unit,
     onSave: (CommonplaceEntryEntity, List<Long>) -> Unit
 ) {
     val colors = LocalLocusColors.current
-    var text by remember { mutableStateOf(existing?.entry?.text ?: "") }
-    var isPoem by remember { mutableStateOf(existing?.entry?.isPoem ?: false) }
+    var text by remember(existing, initialText) { mutableStateOf(existing?.entry?.text ?: initialText) }
+    var isPoem by remember(existing, initialIsPoem) { mutableStateOf(existing?.entry?.isPoem ?: initialIsPoem) }
     var author by remember { mutableStateOf(existing?.entry?.author ?: "") }
     var source by remember { mutableStateOf(existing?.entry?.source ?: "") }
     var marginalia by remember { mutableStateOf(existing?.entry?.marginalia ?: "") }
@@ -2745,21 +3709,47 @@ private fun SettingsScreen(
 
 FILES["app/src/main/java/com/locus/app/MainActivity.kt"] = r"""package com.locus.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.locus.app.ui.LocusApp
 import com.locus.app.ui.LocusViewModel
 
 class MainActivity : ComponentActivity() {
+
+    private var incomingSharedText by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleShareIntent(intent)
         enableEdgeToEdge()
         setContent {
             val vm: LocusViewModel = viewModel()
-            LocusApp(viewModel = vm)
+            LocusApp(
+                viewModel = vm,
+                sharedText = incomingSharedText,
+                onConsumeSharedText = { incomingSharedText = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!text.isNullOrBlank()) {
+                incomingSharedText = text
+            }
         }
     }
 }
@@ -2779,10 +3769,10 @@ def main() -> None:
         created += 1
         print(f"  ✓ {rel_path}")
 
-    print(f"\nGenerated {created} files for Locus (Phase 1) in {root}")
+    print(f"\nGenerated {created} files for Locus (Phase 2A) in {root}")
     print("\nNext steps in GitHub Codespaces:")
     print("  1. git add .")
-    print('  2. git commit -m "Phase 1: Locus core app"')
+    print('  2. git commit -m "Phase 2A: OCR, Share Sheet, and 16kHz Voice Memos"')
     print("  3. git push origin main")
     print("\nThen open the Actions tab on GitHub to download locus-debug-apk for your Pixel 9!")
 
