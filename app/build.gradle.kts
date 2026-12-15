@@ -13,8 +13,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.5"
     }
 
     buildTypes {
@@ -68,4 +68,7 @@ dependencies {
 
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // On-device Whisper via Sherpa-ONNX (downloaded into app/libs/ during CI build)
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
 }

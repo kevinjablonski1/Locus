@@ -43,6 +43,7 @@ keystore.properties
 # On-device Whisper models (Phase 2 — too large for Git)
 app/src/main/assets/models/*.bin
 app/src/main/assets/models/*.onnx
+app/libs/*.aar
 """
 
 FILES[".github/workflows/build-apk.yml"] = r"""name: Build Locus APK
@@ -70,6 +71,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
+      - name: Download Sherpa-ONNX Android AAR
+        run: |
+          mkdir -p app/libs
+          curl -fSL -o app/libs/sherpa-onnx.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
 
       - name: Build Debug APK
         run: gradle assembleDebug
@@ -135,8 +141,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.5"
     }
 
     buildTypes {
@@ -190,11 +196,15 @@ dependencies {
 
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // On-device Whisper via Sherpa-ONNX (downloaded into app/libs/ during CI build)
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
 }
 """
 
 FILES["app/proguard-rules.pro"] = r"""# Keep Room entities & DAOs
 -keep class com.locus.app.data.local.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }
 """
 
 # ==============================================================================
@@ -205,6 +215,8 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Used only for one-time download of the Whisper small.en model in Settings -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"
@@ -941,6 +953,198 @@ fun formatSeconds(sec: Int?): String {
 }
 """
 
+FILES["app/src/main/java/com/locus/app/media/WhisperEngine.kt"] = r"""package com.locus.app.media
+
+import android.content.Context
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Manages the on-device Whisper small.en (int8) model and offline transcription
+ * via Sherpa-ONNX. Once downloaded in Settings, transcription is 100% offline.
+ */
+class WhisperEngine(private val context: Context) {
+
+    private val modelDir = File(context.filesDir, "models/whisper-small-en")
+    private val encoderFile = File(modelDir, "small.en-encoder.int8.onnx")
+    private val decoderFile = File(modelDir, "small.en-decoder.int8.onnx")
+    private val tokensFile = File(modelDir, "small.en-tokens.txt")
+
+    private val downloadSpecs = listOf(
+        Triple(
+            "Tokens",
+            tokensFile,
+            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/main/small.en-tokens.txt"
+        ),
+        Triple(
+            "Encoder (~112 MB)",
+            encoderFile,
+            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/main/small.en-encoder.int8.onnx"
+        ),
+        Triple(
+            "Decoder (~262 MB)",
+            decoderFile,
+            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/main/small.en-decoder.int8.onnx"
+        )
+    )
+
+    @Volatile
+    private var recognizer: OfflineRecognizer? = null
+
+    fun isModelReady(): Boolean =
+        encoderFile.exists() && encoderFile.length() > 1_000_000L &&
+            decoderFile.exists() && decoderFile.length() > 1_000_000L &&
+            tokensFile.exists() && tokensFile.length() > 1_000L
+
+    suspend fun downloadModel(onProgress: (Float, String) -> Unit) = withContext(Dispatchers.IO) {
+        modelDir.mkdirs()
+        val totalFiles = downloadSpecs.size
+
+        downloadSpecs.forEachIndexed { index, (label, target, urlStr) ->
+            if (target.exists() && target.length() > 1_000L) {
+                onProgress((index + 1f) / totalFiles, "$label ready")
+                return@forEachIndexed
+            }
+
+            onProgress(index.toFloat() / totalFiles, "Downloading $label…")
+            val partFile = File(modelDir, "${target.name}.part")
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                setRequestProperty("User-Agent", "LocusAndroid/0.2.5")
+            }
+
+            try {
+                conn.connect()
+                if (conn.responseCode !in 200..299) {
+                    throw IllegalStateException("HTTP ${conn.responseCode} while downloading $label")
+                }
+                val contentLen = conn.contentLengthLong
+                var downloaded = 0L
+                val buf = ByteArray(32 * 1024)
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (contentLen > 0) {
+                                val fileFrac = (downloaded.toFloat() / contentLen.toFloat()).coerceIn(0f, 1f)
+                                val overall = (index + fileFrac) / totalFiles
+                                val mbDone = downloaded / (1024 * 1024)
+                                val mbTotal = contentLen / (1024 * 1024)
+                                onProgress(overall, "Downloading $label (${mbDone}/${mbTotal} MB)")
+                            }
+                        }
+                    }
+                }
+                if (!partFile.renameTo(target)) {
+                    partFile.copyTo(target, overwrite = true)
+                    partFile.delete()
+                }
+            } catch (e: Exception) {
+                partFile.delete()
+                throw e
+            } finally {
+                conn.disconnect()
+            }
+        }
+        onProgress(1f, "Whisper small.en ready")
+    }
+
+    fun deleteModel() {
+        release()
+        modelDir.deleteRecursively()
+    }
+
+    @Synchronized
+    private fun getOrCreateRecognizer(): OfflineRecognizer {
+        recognizer?.let { return it }
+        require(isModelReady()) { "Whisper model is not downloaded yet." }
+        val config = OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+            modelConfig = OfflineModelConfig(
+                whisper = OfflineWhisperModelConfig(
+                    encoder = encoderFile.absolutePath,
+                    decoder = decoderFile.absolutePath,
+                    language = "en",
+                    task = "transcribe"
+                ),
+                tokens = tokensFile.absolutePath,
+                numThreads = 4,
+                provider = "cpu"
+            )
+        )
+        return OfflineRecognizer(assetManager = null, config = config).also { recognizer = it }
+    }
+
+    /**
+     * Transcribes a 16 kHz mono 16-bit PCM WAV file completely offline.
+     * Automatically chunks recordings longer than 28 seconds so Whisper never truncates.
+     */
+    suspend fun transcribeWav(wavPath: String): String = withContext(Dispatchers.Default) {
+        val samples = readWavToFloatSamples(File(wavPath))
+        if (samples.isEmpty()) return@withContext ""
+
+        val rec = getOrCreateRecognizer()
+        val chunkSize = 28 * 16000 // 28 seconds per Whisper window
+        val parts = mutableListOf<String>()
+
+        var offset = 0
+        while (offset < samples.size) {
+            val end = minOf(offset + chunkSize, samples.size)
+            val chunk = samples.copyOfRange(offset, end)
+            val stream = rec.createStream()
+            try {
+                stream.acceptWaveform(chunk, 16000)
+                rec.decode(stream)
+                val piece = rec.getResult(stream).text.trim()
+                if (piece.isNotEmpty()) parts.add(piece)
+            } finally {
+                stream.release()
+            }
+            offset = end
+        }
+        parts.joinToString(" ").trim()
+    }
+
+    private fun readWavToFloatSamples(file: File): FloatArray {
+        val bytes = file.readBytes()
+        if (bytes.size <= 44) return FloatArray(0)
+        val pcmLen = bytes.size - 44
+        val sampleCount = pcmLen / 2
+        val bb = ByteBuffer.wrap(bytes, 44, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+        val out = FloatArray(sampleCount)
+        for (i in 0 until sampleCount) {
+            out[i] = bb.short / 32768.0f
+        }
+        return out
+    }
+
+    fun release() {
+        try {
+            recognizer?.release()
+        } catch (_: Exception) {
+        }
+        recognizer = null
+    }
+}
+"""
+
 FILES["app/src/main/java/com/locus/app/ocr/OcrProcessor.kt"] = r"""package com.locus.app.ocr
 
 import android.content.Context
@@ -1156,6 +1360,7 @@ import com.locus.app.data.preferences.FontScaleOption
 import com.locus.app.data.preferences.LocusPreferences
 import com.locus.app.data.preferences.UserPrefs
 import com.locus.app.media.VoiceMemoPlayer
+import com.locus.app.media.WhisperEngine
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -1166,8 +1371,18 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val db = LocusDatabase.getInstance(application)
     private val prefs = LocusPreferences(application)
     private val player = VoiceMemoPlayer()
+    private val whisper = WhisperEngine(application)
 
     val playingIdeaId: StateFlow<Long?> = player.playingIdeaId
+
+    private val _whisperModelReady = MutableStateFlow(whisper.isModelReady())
+    val whisperModelReady: StateFlow<Boolean> = _whisperModelReady.asStateFlow()
+
+    private val _whisperDownloadProgress = MutableStateFlow<Float?>(null)
+    val whisperDownloadProgress: StateFlow<Float?> = _whisperDownloadProgress.asStateFlow()
+
+    private val _whisperDownloadStatus = MutableStateFlow("")
+    val whisperDownloadStatus: StateFlow<String> = _whisperDownloadStatus.asStateFlow()
 
     val userPrefs: StateFlow<UserPrefs> = prefs.userPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
@@ -1192,8 +1407,36 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rewindAudio10s() = player.rewind10s()
 
+    // --- On-Device Whisper Model Management ---
+    fun downloadWhisperModel() {
+        if (_whisperDownloadProgress.value != null) return
+        viewModelScope.launch {
+            _whisperDownloadProgress.value = 0f
+            _whisperDownloadStatus.value = "Starting download…"
+            try {
+                whisper.downloadModel { progress, label ->
+                    _whisperDownloadProgress.value = progress
+                    _whisperDownloadStatus.value = label
+                }
+                _whisperModelReady.value = whisper.isModelReady()
+                _whisperDownloadStatus.value = "Whisper small.en ready (100% offline)"
+            } catch (e: Exception) {
+                _whisperDownloadStatus.value = "Download failed: ${e.localizedMessage ?: "Check connection"}"
+            } finally {
+                _whisperDownloadProgress.value = null
+            }
+        }
+    }
+
+    fun deleteWhisperModel() {
+        whisper.deleteModel()
+        _whisperModelReady.value = false
+        _whisperDownloadStatus.value = "Model removed"
+    }
+
     override fun onCleared() {
         player.stop()
+        whisper.release()
         super.onCleared()
     }
 
@@ -1258,16 +1501,71 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveVoiceIdea(filePath: String, durationSec: Int, categoryId: Long?, noteText: String = "") = viewModelScope.launch {
-        val fallback = noteText.trim().ifEmpty { "Voice memo (${durationSec}s) — tap to add notes or transcribe in Phase 2B" }
-        db.ideaDao().upsert(
+        val manualNote = noteText.trim()
+        val canTranscribe = whisper.isModelReady()
+        val initialText = when {
+            manualNote.isNotEmpty() -> manualNote
+            canTranscribe -> "Transcribing voice memo…"
+            else -> "Voice memo (${durationSec}s) — download Whisper in Settings to transcribe offline"
+        }
+        val initialStatus = if (canTranscribe) TranscriptionStatus.PENDING else TranscriptionStatus.NONE
+
+        val insertedId = db.ideaDao().upsert(
             IdeaEntity(
-                text = fallback,
+                text = initialText,
                 categoryId = categoryId,
                 audioFilePath = filePath,
                 audioDurationSec = durationSec,
-                transcriptionStatus = TranscriptionStatus.NONE
+                transcriptionStatus = initialStatus
             )
         )
+
+        if (canTranscribe) {
+            runWhisperForIdea(
+                idea = IdeaEntity(
+                    id = insertedId,
+                    text = initialText,
+                    categoryId = categoryId,
+                    audioFilePath = filePath,
+                    audioDurationSec = durationSec,
+                    transcriptionStatus = TranscriptionStatus.PENDING
+                ),
+                prefixNote = manualNote
+            )
+        }
+    }
+
+    fun transcribeExistingIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (idea.audioFilePath.isNullOrBlank() || !whisper.isModelReady()) return@launch
+        val pending = idea.copy(transcriptionStatus = TranscriptionStatus.PENDING)
+        db.ideaDao().upsert(pending)
+        runWhisperForIdea(pending, prefixNote = "")
+    }
+
+    private fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) = viewModelScope.launch {
+        val path = idea.audioFilePath ?: return@launch
+        try {
+            val transcript = whisper.transcribeWav(path)
+            val finalText = when {
+                transcript.isBlank() && prefixNote.isNotBlank() -> prefixNote
+                transcript.isBlank() -> "(No speech detected in recording)"
+                prefixNote.isNotBlank() -> "$prefixNote\n\n$transcript"
+                else -> transcript
+            }
+            db.ideaDao().upsert(
+                idea.copy(
+                    text = finalText,
+                    transcriptionStatus = TranscriptionStatus.DONE
+                )
+            )
+        } catch (e: Exception) {
+            db.ideaDao().upsert(
+                idea.copy(
+                    text = if (prefixNote.isNotBlank()) prefixNote else "Transcription failed: ${e.localizedMessage ?: "error"}",
+                    transcriptionStatus = TranscriptionStatus.FAILED
+                )
+            )
+        }
     }
 
     fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {
@@ -1393,6 +1691,9 @@ fun LocusApp(
     val ideas by viewModel.ideas.collectAsStateWithLifecycle()
     val commonplaceEntries by viewModel.commonplaceEntries.collectAsStateWithLifecycle()
     val playingIdeaId by viewModel.playingIdeaId.collectAsStateWithLifecycle()
+    val whisperModelReady by viewModel.whisperModelReady.collectAsStateWithLifecycle()
+    val whisperDownloadProgress by viewModel.whisperDownloadProgress.collectAsStateWithLifecycle()
+    val whisperDownloadStatus by viewModel.whisperDownloadStatus.collectAsStateWithLifecycle()
 
     var activeModule by remember { mutableStateOf(AppModule.TASKS) }
     var selectedTaskCatId by remember { mutableStateOf<Long?>(null) }
@@ -1882,11 +2183,12 @@ fun LocusApp(
             VoiceRecorderSheet(
                 categories = ideaCats,
                 defaultCatId = selectedIdeaCatId ?: ideaCats.firstOrNull()?.id,
+                whisperReady = whisperModelReady,
                 onDismiss = { showVoiceRecorder = false },
                 onSave = { path, sec, catId, note ->
                     viewModel.saveVoiceIdea(path, sec, catId, note)
                     showVoiceRecorder = false
-                    toast("Voice memo saved (${formatSeconds(sec)})")
+                    toast(if (whisperModelReady) "Transcribing offline…" else "Voice memo saved (${formatSeconds(sec)})")
                 }
             )
         }
@@ -1899,8 +2201,13 @@ fun LocusApp(
                     idea = idea,
                     categories = allCategories.filter { it.module == AppModule.IDEAS },
                     isPlaying = playingIdeaId == idea.id,
+                    whisperReady = whisperModelReady,
                     onTogglePlay = { viewModel.toggleAudioPlayback(idea) },
                     onRewind10s = { viewModel.rewindAudio10s() },
+                    onTranscribeNow = {
+                        viewModel.transcribeExistingIdea(idea)
+                        toast("Transcribing with Whisper…")
+                    },
                     onDeleteAudio = {
                         viewModel.deleteIdeaAudio(idea)
                         toast("Audio deleted, text kept")
@@ -2026,6 +2333,14 @@ fun LocusApp(
                 userPrefs = userPrefs,
                 allCategories = allCategories,
                 initialModule = activeModule,
+                whisperReady = whisperModelReady,
+                whisperProgress = whisperDownloadProgress,
+                whisperStatus = whisperDownloadStatus,
+                onDownloadWhisper = { viewModel.downloadWhisperModel() },
+                onDeleteWhisper = {
+                    viewModel.deleteWhisperModel()
+                    toast("Whisper model removed")
+                },
                 onBack = { showSettings = false },
                 onToggleDark = { viewModel.setDarkMode(it) },
                 onSetFontScale = { viewModel.setFontScale(it) },
@@ -2595,33 +2910,49 @@ private fun IdeasFeed(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.bgSurface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(
+                        1.dp,
+                        if (idea.transcriptionStatus == TranscriptionStatus.PENDING) colors.accentIdeas else colors.border
+                    ),
                     modifier = Modifier.fillMaxWidth().clickable { onOpenIdea(idea) }
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (!idea.audioFilePath.isNullOrBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
-                                modifier = Modifier.clickable { onTogglePlay(idea) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
+                                    modifier = Modifier.clickable { onTogglePlay(idea) }
                                 ) {
-                                    Icon(
-                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play voice memo",
-                                        tint = if (isPlaying) Color.White else colors.accentIdeas,
-                                        modifier = Modifier.size(16.dp)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play voice memo",
+                                            tint = if (isPlaying) Color.White else colors.accentIdeas,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (isPlaying) "Playing…" else formatSeconds(idea.audioDurationSec),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isPlaying) Color.White else colors.accentIdeas
+                                        )
+                                    }
+                                }
+                                if (idea.transcriptionStatus == TranscriptionStatus.PENDING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.accentIdeas
                                     )
-                                    Text(
-                                        text = if (isPlaying) "Playing…" else formatSeconds(idea.audioDurationSec),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isPlaying) Color.White else colors.accentIdeas
-                                    )
+                                    Text("Transcribing…", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.accentIdeas)
                                 }
                             }
                         }
@@ -2658,6 +2989,7 @@ private fun IdeasFeed(
 private fun VoiceRecorderSheet(
     categories: List<CategoryEntity>,
     defaultCatId: Long?,
+    whisperReady: Boolean,
     onDismiss: () -> Unit,
     onSave: (String, Int, Long?, String) -> Unit
 ) {
@@ -2781,7 +3113,7 @@ private fun VoiceRecorderSheet(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1.4f)
                 ) {
-                    Text("Save Recording")
+                    Text(if (whisperReady) "Save & Transcribe" else "Save Recording")
                 }
             }
         }
@@ -2854,8 +3186,10 @@ private fun IdeaDetailScreen(
     idea: IdeaEntity,
     categories: List<CategoryEntity>,
     isPlaying: Boolean,
+    whisperReady: Boolean,
     onTogglePlay: () -> Unit,
     onRewind10s: () -> Unit,
+    onTranscribeNow: () -> Unit,
     onDeleteAudio: () -> Unit,
     onBack: () -> Unit,
     onSave: (IdeaEntity) -> Unit,
@@ -2864,7 +3198,7 @@ private fun IdeaDetailScreen(
     onDelete: () -> Unit
 ) {
     val colors = LocalLocusColors.current
-    var text by remember(idea.id) { mutableStateOf(idea.text) }
+    var text by remember(idea.id, idea.text) { mutableStateOf(idea.text) }
     var catId by remember(idea.id) { mutableStateOf(idea.categoryId) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
@@ -2935,6 +3269,29 @@ private fun IdeaDetailScreen(
                             TextButton(onClick = onDeleteAudio) {
                                 Text("Delete Audio", color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                    }
+
+                    if (whisperReady && idea.transcriptionStatus != TranscriptionStatus.PENDING) {
+                        OutlinedButton(
+                            onClick = onTranscribeNow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (idea.transcriptionStatus == TranscriptionStatus.DONE) "Re-transcribe Offline (Whisper)"
+                                else "Transcribe Offline with Whisper"
+                            )
+                        }
+                    } else if (idea.transcriptionStatus == TranscriptionStatus.PENDING) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accentIdeas)
+                            Text("Whisper small.en is transcribing offline…", fontSize = 13.sp, color = colors.accentIdeas)
                         }
                     }
                 }
@@ -3515,6 +3872,11 @@ private fun SettingsScreen(
     userPrefs: UserPrefs,
     allCategories: List<CategoryEntity>,
     initialModule: AppModule,
+    whisperReady: Boolean,
+    whisperProgress: Float?,
+    whisperStatus: String,
+    onDownloadWhisper: () -> Unit,
+    onDeleteWhisper: () -> Unit,
     onBack: () -> Unit,
     onToggleDark: (Boolean) -> Unit,
     onSetFontScale: (FontScaleOption) -> Unit,
@@ -3574,6 +3936,69 @@ private fun SettingsScreen(
                                         Text(opt.shortLabel, fontWeight = FontWeight.Bold, color = if (active) colors.accentTasks else colors.textSecondary)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // On-Device Whisper Transcription Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Voice Transcription (Whisper small.en)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (whisperReady) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt
+                            ) {
+                                Text(
+                                    if (whisperReady) "Ready" else "Not Installed",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (whisperReady) colors.accentTasks else colors.textMuted,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            "100% offline speech-to-text powered by Whisper small.en (int8, ~375 MB one-time download). Your recordings never leave your Pixel 9.",
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = colors.textSecondary
+                        )
+                        if (whisperProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { whisperProgress },
+                                color = colors.accentIdeas,
+                                trackColor = colors.bgSurfaceAlt,
+                                modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                            )
+                            Text(whisperStatus, fontSize = 12.sp, color = colors.accentIdeas, fontWeight = FontWeight.Medium)
+                        } else if (whisperStatus.isNotBlank()) {
+                            Text(whisperStatus, fontSize = 12.sp, color = colors.textSecondary)
+                        }
+
+                        if (!whisperReady) {
+                            Button(
+                                enabled = whisperProgress == null,
+                                onClick = onDownloadWhisper,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Download Whisper small.en (~375 MB)")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onDeleteWhisper,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Remove Downloaded Model")
                             }
                         }
                     }
@@ -3769,10 +4194,10 @@ def main() -> None:
         created += 1
         print(f"  ✓ {rel_path}")
 
-    print(f"\nGenerated {created} files for Locus (Phase 2A) in {root}")
+    print(f"\nGenerated {created} files for Locus (Phase 2B) in {root}")
     print("\nNext steps in GitHub Codespaces:")
     print("  1. git add .")
-    print('  2. git commit -m "Phase 2A: OCR, Share Sheet, and 16kHz Voice Memos"')
+    print('  2. git commit -m "Phase 2B: On-device Whisper small.en transcription"')
     print("  3. git push origin main")
     print("\nThen open the Actions tab on GitHub to download locus-debug-apk for your Pixel 9!")
 

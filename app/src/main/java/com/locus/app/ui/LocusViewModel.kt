@@ -8,6 +8,7 @@ import com.locus.app.data.preferences.FontScaleOption
 import com.locus.app.data.preferences.LocusPreferences
 import com.locus.app.data.preferences.UserPrefs
 import com.locus.app.media.VoiceMemoPlayer
+import com.locus.app.media.WhisperEngine
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -18,8 +19,18 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val db = LocusDatabase.getInstance(application)
     private val prefs = LocusPreferences(application)
     private val player = VoiceMemoPlayer()
+    private val whisper = WhisperEngine(application)
 
     val playingIdeaId: StateFlow<Long?> = player.playingIdeaId
+
+    private val _whisperModelReady = MutableStateFlow(whisper.isModelReady())
+    val whisperModelReady: StateFlow<Boolean> = _whisperModelReady.asStateFlow()
+
+    private val _whisperDownloadProgress = MutableStateFlow<Float?>(null)
+    val whisperDownloadProgress: StateFlow<Float?> = _whisperDownloadProgress.asStateFlow()
+
+    private val _whisperDownloadStatus = MutableStateFlow("")
+    val whisperDownloadStatus: StateFlow<String> = _whisperDownloadStatus.asStateFlow()
 
     val userPrefs: StateFlow<UserPrefs> = prefs.userPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
@@ -44,8 +55,36 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rewindAudio10s() = player.rewind10s()
 
+    // --- On-Device Whisper Model Management ---
+    fun downloadWhisperModel() {
+        if (_whisperDownloadProgress.value != null) return
+        viewModelScope.launch {
+            _whisperDownloadProgress.value = 0f
+            _whisperDownloadStatus.value = "Starting download…"
+            try {
+                whisper.downloadModel { progress, label ->
+                    _whisperDownloadProgress.value = progress
+                    _whisperDownloadStatus.value = label
+                }
+                _whisperModelReady.value = whisper.isModelReady()
+                _whisperDownloadStatus.value = "Whisper small.en ready (100% offline)"
+            } catch (e: Exception) {
+                _whisperDownloadStatus.value = "Download failed: ${e.localizedMessage ?: "Check connection"}"
+            } finally {
+                _whisperDownloadProgress.value = null
+            }
+        }
+    }
+
+    fun deleteWhisperModel() {
+        whisper.deleteModel()
+        _whisperModelReady.value = false
+        _whisperDownloadStatus.value = "Model removed"
+    }
+
     override fun onCleared() {
         player.stop()
+        whisper.release()
         super.onCleared()
     }
 
@@ -110,16 +149,71 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveVoiceIdea(filePath: String, durationSec: Int, categoryId: Long?, noteText: String = "") = viewModelScope.launch {
-        val fallback = noteText.trim().ifEmpty { "Voice memo (${durationSec}s) — tap to add notes or transcribe in Phase 2B" }
-        db.ideaDao().upsert(
+        val manualNote = noteText.trim()
+        val canTranscribe = whisper.isModelReady()
+        val initialText = when {
+            manualNote.isNotEmpty() -> manualNote
+            canTranscribe -> "Transcribing voice memo…"
+            else -> "Voice memo (${durationSec}s) — download Whisper in Settings to transcribe offline"
+        }
+        val initialStatus = if (canTranscribe) TranscriptionStatus.PENDING else TranscriptionStatus.NONE
+
+        val insertedId = db.ideaDao().upsert(
             IdeaEntity(
-                text = fallback,
+                text = initialText,
                 categoryId = categoryId,
                 audioFilePath = filePath,
                 audioDurationSec = durationSec,
-                transcriptionStatus = TranscriptionStatus.NONE
+                transcriptionStatus = initialStatus
             )
         )
+
+        if (canTranscribe) {
+            runWhisperForIdea(
+                idea = IdeaEntity(
+                    id = insertedId,
+                    text = initialText,
+                    categoryId = categoryId,
+                    audioFilePath = filePath,
+                    audioDurationSec = durationSec,
+                    transcriptionStatus = TranscriptionStatus.PENDING
+                ),
+                prefixNote = manualNote
+            )
+        }
+    }
+
+    fun transcribeExistingIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (idea.audioFilePath.isNullOrBlank() || !whisper.isModelReady()) return@launch
+        val pending = idea.copy(transcriptionStatus = TranscriptionStatus.PENDING)
+        db.ideaDao().upsert(pending)
+        runWhisperForIdea(pending, prefixNote = "")
+    }
+
+    private fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) = viewModelScope.launch {
+        val path = idea.audioFilePath ?: return@launch
+        try {
+            val transcript = whisper.transcribeWav(path)
+            val finalText = when {
+                transcript.isBlank() && prefixNote.isNotBlank() -> prefixNote
+                transcript.isBlank() -> "(No speech detected in recording)"
+                prefixNote.isNotBlank() -> "$prefixNote\n\n$transcript"
+                else -> transcript
+            }
+            db.ideaDao().upsert(
+                idea.copy(
+                    text = finalText,
+                    transcriptionStatus = TranscriptionStatus.DONE
+                )
+            )
+        } catch (e: Exception) {
+            db.ideaDao().upsert(
+                idea.copy(
+                    text = if (prefixNote.isNotBlank()) prefixNote else "Transcription failed: ${e.localizedMessage ?: "error"}",
+                    transcriptionStatus = TranscriptionStatus.FAILED
+                )
+            )
+        }
     }
 
     fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {

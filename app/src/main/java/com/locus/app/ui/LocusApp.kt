@@ -68,6 +68,9 @@ fun LocusApp(
     val ideas by viewModel.ideas.collectAsStateWithLifecycle()
     val commonplaceEntries by viewModel.commonplaceEntries.collectAsStateWithLifecycle()
     val playingIdeaId by viewModel.playingIdeaId.collectAsStateWithLifecycle()
+    val whisperModelReady by viewModel.whisperModelReady.collectAsStateWithLifecycle()
+    val whisperDownloadProgress by viewModel.whisperDownloadProgress.collectAsStateWithLifecycle()
+    val whisperDownloadStatus by viewModel.whisperDownloadStatus.collectAsStateWithLifecycle()
 
     var activeModule by remember { mutableStateOf(AppModule.TASKS) }
     var selectedTaskCatId by remember { mutableStateOf<Long?>(null) }
@@ -557,11 +560,12 @@ fun LocusApp(
             VoiceRecorderSheet(
                 categories = ideaCats,
                 defaultCatId = selectedIdeaCatId ?: ideaCats.firstOrNull()?.id,
+                whisperReady = whisperModelReady,
                 onDismiss = { showVoiceRecorder = false },
                 onSave = { path, sec, catId, note ->
                     viewModel.saveVoiceIdea(path, sec, catId, note)
                     showVoiceRecorder = false
-                    toast("Voice memo saved (${formatSeconds(sec)})")
+                    toast(if (whisperModelReady) "Transcribing offline…" else "Voice memo saved (${formatSeconds(sec)})")
                 }
             )
         }
@@ -574,8 +578,13 @@ fun LocusApp(
                     idea = idea,
                     categories = allCategories.filter { it.module == AppModule.IDEAS },
                     isPlaying = playingIdeaId == idea.id,
+                    whisperReady = whisperModelReady,
                     onTogglePlay = { viewModel.toggleAudioPlayback(idea) },
                     onRewind10s = { viewModel.rewindAudio10s() },
+                    onTranscribeNow = {
+                        viewModel.transcribeExistingIdea(idea)
+                        toast("Transcribing with Whisper…")
+                    },
                     onDeleteAudio = {
                         viewModel.deleteIdeaAudio(idea)
                         toast("Audio deleted, text kept")
@@ -701,6 +710,14 @@ fun LocusApp(
                 userPrefs = userPrefs,
                 allCategories = allCategories,
                 initialModule = activeModule,
+                whisperReady = whisperModelReady,
+                whisperProgress = whisperDownloadProgress,
+                whisperStatus = whisperDownloadStatus,
+                onDownloadWhisper = { viewModel.downloadWhisperModel() },
+                onDeleteWhisper = {
+                    viewModel.deleteWhisperModel()
+                    toast("Whisper model removed")
+                },
                 onBack = { showSettings = false },
                 onToggleDark = { viewModel.setDarkMode(it) },
                 onSetFontScale = { viewModel.setFontScale(it) },
@@ -1270,33 +1287,49 @@ private fun IdeasFeed(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.bgSurface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(
+                        1.dp,
+                        if (idea.transcriptionStatus == TranscriptionStatus.PENDING) colors.accentIdeas else colors.border
+                    ),
                     modifier = Modifier.fillMaxWidth().clickable { onOpenIdea(idea) }
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (!idea.audioFilePath.isNullOrBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
-                                modifier = Modifier.clickable { onTogglePlay(idea) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
+                                    modifier = Modifier.clickable { onTogglePlay(idea) }
                                 ) {
-                                    Icon(
-                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play voice memo",
-                                        tint = if (isPlaying) Color.White else colors.accentIdeas,
-                                        modifier = Modifier.size(16.dp)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play voice memo",
+                                            tint = if (isPlaying) Color.White else colors.accentIdeas,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (isPlaying) "Playing…" else formatSeconds(idea.audioDurationSec),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isPlaying) Color.White else colors.accentIdeas
+                                        )
+                                    }
+                                }
+                                if (idea.transcriptionStatus == TranscriptionStatus.PENDING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.accentIdeas
                                     )
-                                    Text(
-                                        text = if (isPlaying) "Playing…" else formatSeconds(idea.audioDurationSec),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isPlaying) Color.White else colors.accentIdeas
-                                    )
+                                    Text("Transcribing…", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.accentIdeas)
                                 }
                             }
                         }
@@ -1333,6 +1366,7 @@ private fun IdeasFeed(
 private fun VoiceRecorderSheet(
     categories: List<CategoryEntity>,
     defaultCatId: Long?,
+    whisperReady: Boolean,
     onDismiss: () -> Unit,
     onSave: (String, Int, Long?, String) -> Unit
 ) {
@@ -1456,7 +1490,7 @@ private fun VoiceRecorderSheet(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1.4f)
                 ) {
-                    Text("Save Recording")
+                    Text(if (whisperReady) "Save & Transcribe" else "Save Recording")
                 }
             }
         }
@@ -1529,8 +1563,10 @@ private fun IdeaDetailScreen(
     idea: IdeaEntity,
     categories: List<CategoryEntity>,
     isPlaying: Boolean,
+    whisperReady: Boolean,
     onTogglePlay: () -> Unit,
     onRewind10s: () -> Unit,
+    onTranscribeNow: () -> Unit,
     onDeleteAudio: () -> Unit,
     onBack: () -> Unit,
     onSave: (IdeaEntity) -> Unit,
@@ -1539,7 +1575,7 @@ private fun IdeaDetailScreen(
     onDelete: () -> Unit
 ) {
     val colors = LocalLocusColors.current
-    var text by remember(idea.id) { mutableStateOf(idea.text) }
+    var text by remember(idea.id, idea.text) { mutableStateOf(idea.text) }
     var catId by remember(idea.id) { mutableStateOf(idea.categoryId) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
@@ -1610,6 +1646,29 @@ private fun IdeaDetailScreen(
                             TextButton(onClick = onDeleteAudio) {
                                 Text("Delete Audio", color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                    }
+
+                    if (whisperReady && idea.transcriptionStatus != TranscriptionStatus.PENDING) {
+                        OutlinedButton(
+                            onClick = onTranscribeNow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (idea.transcriptionStatus == TranscriptionStatus.DONE) "Re-transcribe Offline (Whisper)"
+                                else "Transcribe Offline with Whisper"
+                            )
+                        }
+                    } else if (idea.transcriptionStatus == TranscriptionStatus.PENDING) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accentIdeas)
+                            Text("Whisper small.en is transcribing offline…", fontSize = 13.sp, color = colors.accentIdeas)
                         }
                     }
                 }
@@ -2190,6 +2249,11 @@ private fun SettingsScreen(
     userPrefs: UserPrefs,
     allCategories: List<CategoryEntity>,
     initialModule: AppModule,
+    whisperReady: Boolean,
+    whisperProgress: Float?,
+    whisperStatus: String,
+    onDownloadWhisper: () -> Unit,
+    onDeleteWhisper: () -> Unit,
     onBack: () -> Unit,
     onToggleDark: (Boolean) -> Unit,
     onSetFontScale: (FontScaleOption) -> Unit,
@@ -2249,6 +2313,69 @@ private fun SettingsScreen(
                                         Text(opt.shortLabel, fontWeight = FontWeight.Bold, color = if (active) colors.accentTasks else colors.textSecondary)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // On-Device Whisper Transcription Card
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Voice Transcription (Whisper small.en)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (whisperReady) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt
+                            ) {
+                                Text(
+                                    if (whisperReady) "Ready" else "Not Installed",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (whisperReady) colors.accentTasks else colors.textMuted,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            "100% offline speech-to-text powered by Whisper small.en (int8, ~375 MB one-time download). Your recordings never leave your Pixel 9.",
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = colors.textSecondary
+                        )
+                        if (whisperProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { whisperProgress },
+                                color = colors.accentIdeas,
+                                trackColor = colors.bgSurfaceAlt,
+                                modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                            )
+                            Text(whisperStatus, fontSize = 12.sp, color = colors.accentIdeas, fontWeight = FontWeight.Medium)
+                        } else if (whisperStatus.isNotBlank()) {
+                            Text(whisperStatus, fontSize = 12.sp, color = colors.textSecondary)
+                        }
+
+                        if (!whisperReady) {
+                            Button(
+                                enabled = whisperProgress == null,
+                                onClick = onDownloadWhisper,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Download Whisper small.en (~375 MB)")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onDeleteWhisper,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Remove Downloaded Model")
                             }
                         }
                     }
