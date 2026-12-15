@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.locus.app.data.local.*
 import com.locus.app.data.preferences.FontScaleOption
+import com.locus.app.data.preferences.UserPrefs
 import com.locus.app.ui.theme.*
 import kotlinx.coroutines.launch
 import java.time.Instant
