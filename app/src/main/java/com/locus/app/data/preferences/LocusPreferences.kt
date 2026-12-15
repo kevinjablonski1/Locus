@@ -25,6 +25,19 @@ enum class FontScaleOption(val shortLabel: String, val fullLabel: String, val mu
     }
 }
 
+enum class WidgetTextSize(val shortLabel: String, val fullLabel: String, val sp: Float) {
+    SMALL("S", "Small", 13.5f),
+    MEDIUM("M", "Medium", 15.5f),
+    LARGE("L", "Large", 18.0f),
+    XL("XL", "Extra Large", 20.5f)
+}
+
+enum class WidgetThemeMode(val label: String) {
+    MATCH_APP("Match App"),
+    LIGHT("Paper Light"),
+    DARK("Soft OLED")
+}
+
 data class UserPrefs(
     val darkMode: Boolean = false,
     val fontScale: FontScaleOption = FontScaleOption.MEDIUM,
@@ -40,6 +53,8 @@ class LocusPreferences(private val context: Context) {
     private val KEY_WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
     private val KEY_LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
     private val KEY_WIDGET_TASK_CAT_ID = longPreferencesKey("widget_task_cat_id")
+    private val KEY_WIDGET_TASK_TEXT_SIZE = stringPreferencesKey("widget_task_text_size")
+    private val KEY_WIDGET_TASK_THEME = stringPreferencesKey("widget_task_theme")
     private val KEY_WIDGET_CP_INDEX = intPreferencesKey("widget_cp_index")
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -92,6 +107,28 @@ class LocusPreferences(private val context: Context) {
 
     suspend fun getWidgetTaskCategoryId(): Long? {
         return context.dataStore.data.map { it[KEY_WIDGET_TASK_CAT_ID] }.first()
+    }
+
+    val widgetTaskTextSize: Flow<WidgetTextSize> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_WIDGET_TASK_TEXT_SIZE] ?: WidgetTextSize.MEDIUM.name
+        runCatching { WidgetTextSize.valueOf(raw) }.getOrDefault(WidgetTextSize.MEDIUM)
+    }
+
+    suspend fun getWidgetTaskTextSize(): WidgetTextSize = widgetTaskTextSize.first()
+
+    suspend fun setWidgetTaskTextSize(size: WidgetTextSize) {
+        context.dataStore.edit { it[KEY_WIDGET_TASK_TEXT_SIZE] = size.name }
+    }
+
+    val widgetTaskTheme: Flow<WidgetThemeMode> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_WIDGET_TASK_THEME] ?: WidgetThemeMode.MATCH_APP.name
+        runCatching { WidgetThemeMode.valueOf(raw) }.getOrDefault(WidgetThemeMode.MATCH_APP)
+    }
+
+    suspend fun getWidgetTaskTheme(): WidgetThemeMode = widgetTaskTheme.first()
+
+    suspend fun setWidgetTaskTheme(mode: WidgetThemeMode) {
+        context.dataStore.edit { it[KEY_WIDGET_TASK_THEME] = mode.name }
     }
 
     suspend fun setWidgetCommonplaceIndex(index: Int) {

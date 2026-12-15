@@ -177,8 +177,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.3.2"
     }
 
     signingConfigs {
@@ -352,6 +352,16 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_commonplace_info" />
         </receiver>
+
+        <!-- Widget Settings Dialog (accessible via ⚙ on widget or long-press Edit) -->
+        <activity
+            android:name=".widgets.TaskWidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Locus.Dialog">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
     </application>
 
 </manifest>
@@ -378,10 +388,12 @@ FILES["app/src/main/res/drawable/ic_qs_mic.xml"] = r"""<vector xmlns:android="ht
 FILES["app/src/main/res/xml/widget_tasks_info.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:initialLayout="@layout/glance_default_loading_layout"
+    android:configure="com.locus.app.widgets.TaskWidgetConfigActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional"
     android:minWidth="250dp"
-    android:minHeight="120dp"
+    android:minHeight="130dp"
     android:targetCellWidth="4"
-    android:targetCellHeight="2"
+    android:targetCellHeight="3"
     android:updatePeriodMillis="86400000"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
@@ -410,6 +422,13 @@ FILES["app/src/main/res/values/strings.xml"] = r"""<resources>
 
 FILES["app/src/main/res/values/themes.xml"] = r"""<resources>
     <style name="Theme.Locus" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Theme.Locus.Dialog" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
@@ -844,6 +863,19 @@ enum class FontScaleOption(val shortLabel: String, val fullLabel: String, val mu
     }
 }
 
+enum class WidgetTextSize(val shortLabel: String, val fullLabel: String, val sp: Float) {
+    SMALL("S", "Small", 13.5f),
+    MEDIUM("M", "Medium", 15.5f),
+    LARGE("L", "Large", 18.0f),
+    XL("XL", "Extra Large", 20.5f)
+}
+
+enum class WidgetThemeMode(val label: String) {
+    MATCH_APP("Match App"),
+    LIGHT("Paper Light"),
+    DARK("Soft OLED")
+}
+
 data class UserPrefs(
     val darkMode: Boolean = false,
     val fontScale: FontScaleOption = FontScaleOption.MEDIUM,
@@ -859,6 +891,8 @@ class LocusPreferences(private val context: Context) {
     private val KEY_WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
     private val KEY_LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
     private val KEY_WIDGET_TASK_CAT_ID = longPreferencesKey("widget_task_cat_id")
+    private val KEY_WIDGET_TASK_TEXT_SIZE = stringPreferencesKey("widget_task_text_size")
+    private val KEY_WIDGET_TASK_THEME = stringPreferencesKey("widget_task_theme")
     private val KEY_WIDGET_CP_INDEX = intPreferencesKey("widget_cp_index")
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -911,6 +945,28 @@ class LocusPreferences(private val context: Context) {
 
     suspend fun getWidgetTaskCategoryId(): Long? {
         return context.dataStore.data.map { it[KEY_WIDGET_TASK_CAT_ID] }.first()
+    }
+
+    val widgetTaskTextSize: Flow<WidgetTextSize> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_WIDGET_TASK_TEXT_SIZE] ?: WidgetTextSize.MEDIUM.name
+        runCatching { WidgetTextSize.valueOf(raw) }.getOrDefault(WidgetTextSize.MEDIUM)
+    }
+
+    suspend fun getWidgetTaskTextSize(): WidgetTextSize = widgetTaskTextSize.first()
+
+    suspend fun setWidgetTaskTextSize(size: WidgetTextSize) {
+        context.dataStore.edit { it[KEY_WIDGET_TASK_TEXT_SIZE] = size.name }
+    }
+
+    val widgetTaskTheme: Flow<WidgetThemeMode> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_WIDGET_TASK_THEME] ?: WidgetThemeMode.MATCH_APP.name
+        runCatching { WidgetThemeMode.valueOf(raw) }.getOrDefault(WidgetThemeMode.MATCH_APP)
+    }
+
+    suspend fun getWidgetTaskTheme(): WidgetThemeMode = widgetTaskTheme.first()
+
+    suspend fun setWidgetTaskTheme(mode: WidgetThemeMode) {
+        context.dataStore.edit { it[KEY_WIDGET_TASK_THEME] = mode.name }
     }
 
     suspend fun setWidgetCommonplaceIndex(index: Int) {
@@ -1073,6 +1129,9 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.*
@@ -1083,14 +1142,39 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.locus.app.MainActivity
 import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.CategoryEntity
 import com.locus.app.data.local.CommonplaceEntryWithTags
 import com.locus.app.data.local.LocusDatabase
 import com.locus.app.data.local.TaskEntity
 import com.locus.app.data.preferences.LocusPreferences
+import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.data.preferences.WidgetTextSize
+import com.locus.app.data.preferences.WidgetThemeMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 private val TaskIdKey = ActionParameters.Key<Long>("task_id")
+
+private fun parseWidgetColor(hex: String?, fallback: Color): Color {
+    if (hex.isNullOrBlank()) return fallback
+    return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+}
+
+private fun formatWidgetDue(epochDay: Long?): Pair<String, Boolean>? {
+    if (epochDay == null) return null
+    val date = LocalDate.ofEpochDay(epochDay)
+    val today = LocalDate.now()
+    return when {
+        date.isEqual(today) -> "Today" to false
+        date.isEqual(today.plusDays(1)) -> "Tomorrow" to false
+        date.isEqual(today.minusDays(1)) -> "Yesterday" to true
+        date.isBefore(today) -> date.format(DateTimeFormatter.ofPattern("MMM d")) to true
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d")) to false
+    }
+}
 
 suspend fun refreshAllLocusWidgets(context: Context) {
     val manager = GlanceAppWidgetManager(context)
@@ -1166,27 +1250,35 @@ class LocusTasksWidget : GlanceAppWidget() {
         val db = LocusDatabase.getInstance(context)
         val prefs = LocusPreferences(context)
 
-        val (initialCats, initialTasks, initialSelId) = withContext(Dispatchers.IO) {
-            Triple(
-                db.categoryDao().getAllSnapshot(),
-                db.taskDao().getAllSnapshot(),
-                prefs.getWidgetTaskCategoryId()
-            )
-        }
+        val initialCats = withContext(Dispatchers.IO) { db.categoryDao().getAllSnapshot() }
+        val initialTasks = withContext(Dispatchers.IO) { db.taskDao().getAllSnapshot() }
+        val initialSelId = withContext(Dispatchers.IO) { prefs.getWidgetTaskCategoryId() }
+        val initialTextSize = withContext(Dispatchers.IO) { prefs.getWidgetTaskTextSize() }
+        val initialThemeMode = withContext(Dispatchers.IO) { prefs.getWidgetTaskTheme() }
+        val initialUserPrefs = withContext(Dispatchers.IO) { prefs.userPrefs.first() }
 
         provideContent {
             val allCats by db.categoryDao().observeAll().collectAsState(initial = initialCats)
             val allTasks by db.taskDao().observeAll().collectAsState(initial = initialTasks)
             val selectedCatId by prefs.widgetTaskCategoryId.collectAsState(initial = initialSelId)
+            val textSize by prefs.widgetTaskTextSize.collectAsState(initial = initialTextSize)
+            val themeMode by prefs.widgetTaskTheme.collectAsState(initial = initialThemeMode)
+            val userPrefs by prefs.userPrefs.collectAsState(initial = initialUserPrefs)
+
+            val isDark = when (themeMode) {
+                WidgetThemeMode.DARK -> true
+                WidgetThemeMode.LIGHT -> false
+                WidgetThemeMode.MATCH_APP -> userPrefs.darkMode
+            }
 
             val taskCats = allCats.filter { it.module == AppModule.TASKS }
+            val catMap = taskCats.associateBy { it.id }
             val activeCat = taskCats.find { it.id == selectedCatId }
             val catLabel = activeCat?.name ?: "All Tasks"
             val effectiveCatId = activeCat?.id
-            val visibleTasks = allTasks
+            val pendingTasks = allTasks
                 .filter { effectiveCatId == null || it.categoryId == effectiveCatId }
                 .filter { !it.completed }
-                .take(5)
 
             val openTasksIntent = Intent(context, MainActivity::class.java).apply {
                 action = MainActivity.ACTION_OPEN_TASKS
@@ -1200,11 +1292,21 @@ class LocusTasksWidget : GlanceAppWidget() {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
 
+            val configIntent = Intent(context, TaskWidgetConfigActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+
             TasksWidgetContent(
                 categoryLabel = catLabel,
-                tasks = visibleTasks,
+                activeCategory = activeCat,
+                catMap = catMap,
+                tasks = pendingTasks.take(15),
+                totalPendingCount = pendingTasks.size,
+                textSize = textSize,
+                isDark = isDark,
                 openTasksIntent = openTasksIntent,
-                quickAddIntent = quickAddIntent
+                quickAddIntent = quickAddIntent,
+                configIntent = configIntent
             )
         }
     }
@@ -1213,106 +1315,226 @@ class LocusTasksWidget : GlanceAppWidget() {
 @Composable
 private fun TasksWidgetContent(
     categoryLabel: String,
+    activeCategory: CategoryEntity?,
+    catMap: Map<Long, CategoryEntity>,
     tasks: List<TaskEntity>,
+    totalPendingCount: Int,
+    textSize: WidgetTextSize,
+    isDark: Boolean,
     openTasksIntent: Intent,
-    quickAddIntent: Intent
+    quickAddIntent: Intent,
+    configIntent: Intent
 ) {
-    val bg = ColorProvider(Color(0xFFFFFFFF))
-    val pillBg = ColorProvider(Color(0xFFE6EFEA))
-    val accent = ColorProvider(Color(0xFF5A7D6C))
-    val textMain = ColorProvider(Color(0xFF1F1E1C))
-    val textMuted = ColorProvider(Color(0xFF6B6863))
+    val defaultAccent = if (isDark) Color(0xFF6EA37D) else Color(0xFF5A7D6C)
+    val accentColor = parseWidgetColor(activeCategory?.colorHex, defaultAccent)
+
+    val bgOuter = ColorProvider(if (isDark) Color(0xFF1A1917) else Color(0xFFFAF9F6))
+    val bgCard = ColorProvider(if (isDark) Color(0xFF252420) else Color(0xFFFFFFFF))
+    val bgSubtle = ColorProvider(if (isDark) Color(0xFF2E2C27) else Color(0xFFEFECE6))
+    val pillBg = ColorProvider(accentColor.copy(alpha = if (isDark) 0.24f else 0.14f))
+    val accent = ColorProvider(accentColor)
+    val textMain = ColorProvider(if (isDark) Color(0xFFEAE7E1) else Color(0xFF1F1E1C))
+    val textMuted = ColorProvider(if (isDark) Color(0xFF9C9890) else Color(0xFF6B6863))
+    val danger = ColorProvider(if (isDark) Color(0xFFE07060) else Color(0xFFB84A39))
+
+    val titleSp = textSize.sp.sp
+    val metaSp = (textSize.sp - 3f).coerceAtLeast(10.5f).sp
 
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(bg)
+            .background(bgOuter)
+            .cornerRadius(24.dp)
             .clickable(actionStartActivity(openTasksIntent))
-            .padding(14.dp)
     ) {
-        Row(
-            modifier = GlanceModifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        // Warm top accent ribbon
+        Box(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(accent)
+        ) {}
+
+        Column(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            Box(
-                modifier = GlanceModifier
-                    .background(pillBg)
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .clickable(actionRunCallback<CycleWidgetTaskCategoryCallback>())
+            // Header row: Category pill, count, Settings gear, Quick-add +
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "$categoryLabel ▾",
-                    style = TextStyle(color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                )
-            }
-            Spacer(
-                GlanceModifier
-                    .defaultWeight()
-                    .height(28.dp)
-                    .clickable(actionStartActivity(openTasksIntent))
-            )
-            Box(
-                modifier = GlanceModifier
-                    .size(30.dp)
-                    .background(pillBg)
-                    .clickable(actionStartActivity(quickAddIntent)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "+",
-                    style = TextStyle(color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                )
-            }
-        }
-
-        Spacer(GlanceModifier.height(6.dp))
-
-        if (tasks.isEmpty()) {
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .defaultWeight()
-                    .clickable(actionStartActivity(openTasksIntent)),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(
-                    text = "All clear in $categoryLabel · Tap to open",
-                    style = TextStyle(color = textMuted, fontSize = 13.sp)
-                )
-            }
-        } else {
-            tasks.forEach { task ->
                 Row(
                     modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
+                        .background(pillBg)
+                        .cornerRadius(999.dp)
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                        .clickable(actionRunCallback<CycleWidgetTaskCategoryCallback>()),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = GlanceModifier
-                            .size(32.dp)
-                            .clickable(
-                                actionRunCallback<ToggleWidgetTaskCallback>(
-                                    actionParametersOf(TaskIdKey to task.id)
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "○",
-                            style = TextStyle(color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        )
-                    }
-                    Spacer(GlanceModifier.width(4.dp))
+                            .size(8.dp)
+                            .cornerRadius(4.dp)
+                            .background(accent)
+                    ) {}
+                    Spacer(GlanceModifier.width(6.dp))
                     Text(
-                        text = task.title,
+                        text = "$categoryLabel ▾",
                         maxLines = 1,
-                        modifier = GlanceModifier
-                            .defaultWeight()
-                            .padding(vertical = 4.dp)
-                            .clickable(actionStartActivity(openTasksIntent)),
-                        style = TextStyle(color = textMain, fontSize = 13.5.sp)
+                        style = TextStyle(color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     )
+                }
+
+                Spacer(GlanceModifier.width(8.dp))
+
+                if (totalPendingCount > 0) {
+                    Text(
+                        text = "$totalPendingCount",
+                        style = TextStyle(color = textMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    )
+                }
+
+                Spacer(
+                    GlanceModifier
+                        .defaultWeight()
+                        .height(30.dp)
+                        .clickable(actionStartActivity(openTasksIntent))
+                )
+
+                Box(
+                    modifier = GlanceModifier
+                        .size(30.dp)
+                        .background(bgSubtle)
+                        .cornerRadius(10.dp)
+                        .clickable(actionStartActivity(configIntent)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "⚙",
+                        style = TextStyle(color = textMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                Spacer(GlanceModifier.width(6.dp))
+
+                Box(
+                    modifier = GlanceModifier
+                        .size(30.dp)
+                        .background(accent)
+                        .cornerRadius(10.dp)
+                        .clickable(actionStartActivity(quickAddIntent)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "+",
+                        style = TextStyle(color = ColorProvider(Color.White), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            Spacer(GlanceModifier.height(10.dp))
+
+            if (tasks.isEmpty()) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .defaultWeight()
+                        .background(bgCard)
+                        .cornerRadius(16.dp)
+                        .padding(14.dp)
+                        .clickable(actionStartActivity(openTasksIntent)),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = "All clear in $categoryLabel · Tap + to add",
+                        style = TextStyle(color = textMuted, fontSize = titleSp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .defaultWeight()
+                ) {
+                    items(tasks, itemId = { it.id }) { task ->
+                        val taskCat = task.categoryId?.let { catMap[it] }
+                        val rowAccentColor = parseWidgetColor(taskCat?.colorHex, accentColor)
+                        val rowAccent = ColorProvider(rowAccentColor)
+                        val hideDue = activeCategory?.shoppingMode == true || taskCat?.shoppingMode == true
+                        val dueInfo = if (!hideDue) formatWidgetDue(task.dueDateEpochDay) else null
+
+                        Column(modifier = GlanceModifier.fillMaxWidth()) {
+                            Row(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .background(bgCard)
+                                    .cornerRadius(13.dp)
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Interactive check button
+                                Box(
+                                    modifier = GlanceModifier
+                                        .size(30.dp)
+                                        .background(ColorProvider(rowAccentColor.copy(alpha = if (isDark) 0.20f else 0.12f)))
+                                        .cornerRadius(15.dp)
+                                        .clickable(
+                                            actionRunCallback<ToggleWidgetTaskCallback>(
+                                                actionParametersOf(TaskIdKey to task.id)
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "○",
+                                        style = TextStyle(color = rowAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    )
+                                }
+
+                                Spacer(GlanceModifier.width(8.dp))
+
+                                // Show category dot when viewing All Tasks
+                                if (activeCategory == null && taskCat != null) {
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .size(7.dp)
+                                            .cornerRadius(4.dp)
+                                            .background(rowAccent)
+                                    ) {}
+                                    Spacer(GlanceModifier.width(6.dp))
+                                }
+
+                                Text(
+                                    text = task.title,
+                                    maxLines = 2,
+                                    modifier = GlanceModifier
+                                        .defaultWeight()
+                                        .clickable(actionStartActivity(openTasksIntent)),
+                                    style = TextStyle(
+                                        color = textMain,
+                                        fontSize = titleSp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                )
+
+                                if (dueInfo != null) {
+                                    Spacer(GlanceModifier.width(6.dp))
+                                    Text(
+                                        text = dueInfo.first,
+                                        maxLines = 1,
+                                        style = TextStyle(
+                                            color = if (dueInfo.second) danger else textMuted,
+                                            fontSize = metaSp,
+                                            fontWeight = if (dueInfo.second) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    )
+                                }
+                            }
+                            Spacer(GlanceModifier.height(6.dp))
+                        }
+                    }
                 }
             }
         }
@@ -1358,7 +1580,7 @@ private fun CommonplaceWidgetContent(
     entry: CommonplaceEntryWithTags?,
     openIntent: Intent
 ) {
-    val bg = ColorProvider(Color(0xFFFFFFFF))
+    val bg = ColorProvider(Color(0xFFFAF9F6))
     val accent = ColorProvider(Color(0xFFB55D4C))
     val textMain = ColorProvider(Color(0xFF1F1E1C))
     val textSub = ColorProvider(Color(0xFF6B6863))
@@ -1367,44 +1589,360 @@ private fun CommonplaceWidgetContent(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(bg)
-            .padding(14.dp)
+            .cornerRadius(24.dp)
             .clickable(actionStartActivity(openIntent))
     ) {
-        Row(
-            modifier = GlanceModifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "COMMONPLACE",
-                style = TextStyle(color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            )
-            Spacer(GlanceModifier.defaultWeight())
-            Text(
-                text = "↻ Shuffle",
-                modifier = GlanceModifier.clickable(actionRunCallback<ShuffleWidgetCommonplaceCallback>()),
-                style = TextStyle(color = textSub, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-            )
+        Box(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(accent)
+        ) {}
+
+        Column(modifier = GlanceModifier.fillMaxSize().padding(14.dp)) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "COMMONPLACE",
+                    style = TextStyle(color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                )
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    text = "↻ Shuffle",
+                    modifier = GlanceModifier.clickable(actionRunCallback<ShuffleWidgetCommonplaceCallback>()),
+                    style = TextStyle(color = textSub, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                )
+            }
+
+            Spacer(GlanceModifier.height(6.dp))
+
+            if (entry == null) {
+                Text(
+                    text = "Tap to open Commonplace and save a passage.",
+                    style = TextStyle(color = textSub, fontSize = 13.sp)
+                )
+            } else {
+                Text(
+                    text = entry.entry.text,
+                    maxLines = 4,
+                    style = TextStyle(color = textMain, fontSize = 14.5.sp)
+                )
+                Spacer(GlanceModifier.height(6.dp))
+                Text(
+                    text = "— ${entry.entry.author}",
+                    maxLines = 1,
+                    style = TextStyle(color = textSub, fontSize = 12.sp, fontStyle = FontStyle.Italic)
+                )
+            }
+        }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/widgets/TaskWidgetConfigActivity.kt"] = r"""package com.locus.app.widgets
+
+import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.LocusDatabase
+import com.locus.app.data.preferences.LocusPreferences
+import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.data.preferences.WidgetTextSize
+import com.locus.app.data.preferences.WidgetThemeMode
+import com.locus.app.ui.theme.LocalLocusColors
+import com.locus.app.ui.theme.LocusTheme
+import com.locus.app.ui.theme.parseHexColor
+import kotlinx.coroutines.launch
+
+/**
+ * Floating Widget Settings dialog for the Locus Tasks widget.
+ * Opens either from the ⚙ icon on the widget or via Pixel's long-press widget Edit action.
+ */
+class TaskWidgetConfigActivity : ComponentActivity() {
+
+    @OptIn(ExperimentalLayoutApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val appWidgetId = intent?.extras?.getInt(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
         }
 
-        Spacer(GlanceModifier.height(6.dp))
+        val db = LocusDatabase.getInstance(this)
+        val prefs = LocusPreferences(this)
 
-        if (entry == null) {
-            Text(
-                text = "Tap to open Commonplace and save a passage.",
-                style = TextStyle(color = textSub, fontSize = 13.sp)
-            )
-        } else {
-            Text(
-                text = entry.entry.text,
-                maxLines = 4,
-                style = TextStyle(color = textMain, fontSize = 14.sp)
-            )
-            Spacer(GlanceModifier.height(6.dp))
-            Text(
-                text = "— ${entry.entry.author}",
-                maxLines = 1,
-                style = TextStyle(color = textSub, fontSize = 12.sp, fontStyle = FontStyle.Italic)
-            )
+        setContent {
+            val userPrefs by prefs.userPrefs.collectAsStateWithLifecycle(initialValue = UserPrefs())
+            val allCats by db.categoryDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+            val selectedCatId by prefs.widgetTaskCategoryId.collectAsStateWithLifecycle(initialValue = null)
+            val textSize by prefs.widgetTaskTextSize.collectAsStateWithLifecycle(initialValue = WidgetTextSize.MEDIUM)
+            val themeMode by prefs.widgetTaskTheme.collectAsStateWithLifecycle(initialValue = WidgetThemeMode.MATCH_APP)
+            val taskCats = remember(allCats) { allCats.filter { it.module == AppModule.TASKS } }
+            val scope = rememberCoroutineScope()
+
+            LocusTheme(
+                darkTheme = userPrefs.darkMode,
+                fontScale = userPrefs.fontScale,
+                activeModule = AppModule.TASKS
+            ) {
+                val colors = LocalLocusColors.current
+                val previewDark = when (themeMode) {
+                    WidgetThemeMode.DARK -> true
+                    WidgetThemeMode.LIGHT -> false
+                    WidgetThemeMode.MATCH_APP -> userPrefs.darkMode
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { finish() }
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Text(
+                                text = "Tasks Widget Settings",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+
+                            // Live preview of text size & theme
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (previewDark) Color(0xFF1A1917) else Color(0xFFFAF9F6),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "PREVIEW (${textSize.fullLabel})",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (previewDark) Color(0xFF6EA37D) else Color(0xFF5A7D6C)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (previewDark) Color(0xFF252420) else Color.White,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text("○", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.accentTasks)
+                                            Text(
+                                                text = "Pick up coffee beans",
+                                                fontSize = textSize.sp.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (previewDark) Color(0xFFEAE7E1) else Color(0xFF1F1E1C),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "Today",
+                                                fontSize = (textSize.sp - 3f).coerceAtLeast(10.5f).sp,
+                                                color = if (previewDark) Color(0xFF9C9890) else Color(0xFF6B6863)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Text Size selector
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Text Size", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    WidgetTextSize.entries.forEach { opt ->
+                                        val selected = textSize == opt
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                            border = BorderStroke(1.dp, if (selected) colors.accentTasks else colors.border),
+                                            modifier = Modifier.weight(1f).clickable {
+                                                scope.launch {
+                                                    prefs.setWidgetTaskTextSize(opt)
+                                                    refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                                }
+                                            }
+                                        ) {
+                                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = opt.shortLabel,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) colors.accentTasks else colors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Widget Theme selector
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Widget Theme", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    WidgetThemeMode.entries.forEach { mode ->
+                                        val selected = themeMode == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                            border = BorderStroke(1.dp, if (selected) colors.accentTasks else colors.border),
+                                            modifier = Modifier.weight(1f).clickable {
+                                                scope.launch {
+                                                    prefs.setWidgetTaskTheme(mode)
+                                                    refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                                }
+                                            }
+                                        ) {
+                                            Box(modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = mode.label,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) colors.accentTasks else colors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Category selector
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Category", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val allSelected = selectedCatId == null
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (allSelected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (allSelected) colors.accentTasks else colors.border),
+                                        modifier = Modifier.clickable {
+                                            scope.launch {
+                                                prefs.setWidgetTaskCategoryId(null)
+                                                refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = "All Tasks",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (allSelected) colors.accentTasks else colors.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+
+                                    taskCats.forEach { cat ->
+                                        val sel = selectedCatId == cat.id
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                            border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                            modifier = Modifier.clickable {
+                                                scope.launch {
+                                                    prefs.setWidgetTaskCategoryId(cat.id)
+                                                    refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                                }
+                                            }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(parseHexColor(cat.colorHex))
+                                                )
+                                                Text(
+                                                    text = cat.name,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (sel) colors.accentTasks else colors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                        finish()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Done")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
