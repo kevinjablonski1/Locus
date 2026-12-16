@@ -78,45 +78,21 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Decode Release Keystore (if configured in GitHub Secrets)
-        env:
-          LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$LOCUS_KEYSTORE_BASE64" ]; then
-            echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
-          fi
-
       - name: Download Sherpa-ONNX Android AAR
         run: |
           mkdir -p app/libs
           curl -fSL -o app/libs/sherpa-onnx.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
-
-      - name: Build Signed Release APK (if keystore secret present)
-        env:
-          LOCUS_KEYSTORE_BASE64: ${{ secrets.LOCUS_KEYSTORE_BASE64 }}
-          LOCUS_KEYSTORE_PASSWORD: ${{ secrets.LOCUS_KEYSTORE_PASSWORD }}
-          LOCUS_KEY_ALIAS: ${{ secrets.LOCUS_KEY_ALIAS }}
-          LOCUS_KEY_PASSWORD: ${{ secrets.LOCUS_KEY_PASSWORD }}
+      - name: Build Signed Release APK
         run: |
-          if [ -n "$LOCUS_KEYSTORE_BASE64" ] && [ -n "$LOCUS_KEYSTORE_PASSWORD" ] && [ -n "$LOCUS_KEY_ALIAS" ] && [ -n "$LOCUS_KEY_PASSWORD" ]; then
-            echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
-            gradle assembleRelease
-          else
-            echo "Release keystore secrets not set yet; skipping signed release build."
+          if [ -z "$LOCUS_KEYSTORE_BASE64" ] || [ -z "$LOCUS_KEYSTORE_PASSWORD" ] || [ -z "$LOCUS_KEY_ALIAS" ] || [ -z "$LOCUS_KEY_PASSWORD" ]; then
+            echo "Error: Release signing secrets are missing. Run bash scripts/setup_signing_secrets.sh once." >&2
+            exit 1
           fi
+          echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
+          gradle assembleRelease
 
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: locus-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
-
-      - name: Upload Signed Release APK Artifact (if built)
-        if: hashFiles('app/build/outputs/apk/release/app-release.apk') != ''
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: locus-release-apk
@@ -177,8 +153,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.3.2"
+        versionCode = 7
+        versionName = "0.3.3"
     }
 
     signingConfigs {
@@ -489,11 +465,13 @@ FILES["app/src/main/java/com/locus/app/data/local/LocusDatabase.kt"] = r"""packa
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
 import java.time.LocalDate
 
 enum class AppModule { TASKS, IDEAS, COMMONPLACE }
@@ -501,8 +479,30 @@ enum class AppModule { TASKS, IDEAS, COMMONPLACE }
 enum class RecurrenceRule(val label: String) {
     NONE("None"),
     DAILY("Daily"),
+    WEEKDAYS("Weekdays"),
     WEEKLY("Weekly"),
-    MONTHLY("Monthly")
+    MONTHLY("Monthly"),
+    YEARLY("Yearly")
+}
+
+fun formatRecurrenceLabel(rule: RecurrenceRule, interval: Int = 1): String {
+    val n = interval.coerceAtLeast(1)
+    return when (rule) {
+        RecurrenceRule.NONE -> "None"
+        RecurrenceRule.WEEKDAYS -> "Weekdays"
+        RecurrenceRule.DAILY -> if (n == 1) "Daily" else "Every $n days"
+        RecurrenceRule.WEEKLY -> when (n) {
+            1 -> "Weekly"
+            2 -> "Biweekly"
+            else -> "Every $n weeks"
+        }
+        RecurrenceRule.MONTHLY -> when (n) {
+            1 -> "Monthly"
+            3 -> "Quarterly"
+            else -> "Every $n months"
+        }
+        RecurrenceRule.YEARLY -> if (n == 1) "Yearly" else "Every $n years"
+    }
 }
 
 enum class TranscriptionStatus { NONE, PENDING, DONE, FAILED }
@@ -512,7 +512,8 @@ class LocusTypeConverters {
     @TypeConverter fun toModule(value: String): AppModule = AppModule.valueOf(value)
 
     @TypeConverter fun fromRecurrence(value: RecurrenceRule): String = value.name
-    @TypeConverter fun toRecurrence(value: String): RecurrenceRule = RecurrenceRule.valueOf(value)
+    @TypeConverter fun toRecurrence(value: String): RecurrenceRule =
+        runCatching { RecurrenceRule.valueOf(value) }.getOrDefault(RecurrenceRule.NONE)
 
     @TypeConverter fun fromTranscription(value: TranscriptionStatus): String = value.name
     @TypeConverter fun toTranscription(value: String): TranscriptionStatus = TranscriptionStatus.valueOf(value)
@@ -546,6 +547,7 @@ data class TaskEntity(
     val categoryId: Long?,
     val dueDateEpochDay: Long? = null,
     val recurrence: RecurrenceRule = RecurrenceRule.NONE,
+    val recurrenceInterval: Int = 1,
     val completed: Boolean = false,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis()
@@ -671,10 +673,19 @@ interface TaskDao {
     suspend fun toggleTaskCompletion(task: TaskEntity) {
         if (!task.completed && task.recurrence != RecurrenceRule.NONE) {
             val baseDate = task.dueDateEpochDay?.let { LocalDate.ofEpochDay(it) } ?: LocalDate.now()
+            val step = task.recurrenceInterval.coerceAtLeast(1).toLong()
             val nextDate = when (task.recurrence) {
-                RecurrenceRule.DAILY -> baseDate.plusDays(1)
-                RecurrenceRule.WEEKLY -> baseDate.plusWeeks(1)
-                RecurrenceRule.MONTHLY -> baseDate.plusMonths(1)
+                RecurrenceRule.DAILY -> baseDate.plusDays(step)
+                RecurrenceRule.WEEKDAYS -> {
+                    var d = baseDate.plusDays(1)
+                    while (d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY) {
+                        d = d.plusDays(1)
+                    }
+                    d
+                }
+                RecurrenceRule.WEEKLY -> baseDate.plusWeeks(step)
+                RecurrenceRule.MONTHLY -> baseDate.plusMonths(step)
+                RecurrenceRule.YEARLY -> baseDate.plusYears(step)
                 RecurrenceRule.NONE -> baseDate
             }
             upsert(task.copy(dueDateEpochDay = nextDate.toEpochDay(), completed = false))
@@ -743,7 +754,7 @@ interface CommonplaceDao {
         CommonplaceEntryEntity::class,
         CommonplaceEntryTagCrossRef::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(LocusTypeConverters::class)
@@ -758,6 +769,12 @@ abstract class LocusDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: LocusDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN recurrenceInterval INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): LocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -765,6 +782,7 @@ abstract class LocusDatabase : RoomDatabase() {
                     LocusDatabase::class.java,
                     "locus.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }
@@ -2013,6 +2031,7 @@ class BackupManager(private val context: Context) {
                         put("categoryId", t.categoryId ?: JSONObject.NULL)
                         put("dueDateEpochDay", t.dueDateEpochDay ?: JSONObject.NULL)
                         put("recurrence", t.recurrence.name)
+                        put("recurrenceInterval", t.recurrenceInterval)
                         put("completed", t.completed)
                         put("notes", t.notes)
                         put("createdAt", t.createdAt)
@@ -2184,6 +2203,7 @@ class BackupManager(private val context: Context) {
             existingTaskTitles.add(taskDedupeKey)
 
             val rec = runCatching { RecurrenceRule.valueOf(obj.optString("recurrence")) }.getOrDefault(RecurrenceRule.NONE)
+            val recInterval = obj.optInt("recurrenceInterval", 1).coerceAtLeast(1)
             val dueVal = if (obj.isNull("dueDateEpochDay")) null else obj.optLong("dueDateEpochDay")
             taskDao.upsert(
                 TaskEntity(
@@ -2191,6 +2211,7 @@ class BackupManager(private val context: Context) {
                     categoryId = defaultTaskCat,
                     dueDateEpochDay = dueVal,
                     recurrence = rec,
+                    recurrenceInterval = recInterval,
                     completed = obj.optBoolean("completed", false),
                     notes = notesVal,
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
@@ -3375,6 +3396,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 data class WidgetLaunchAction(
@@ -3766,7 +3788,7 @@ fun LocusApp(
                         onToggleTask = { task ->
                             viewModel.toggleTask(task)
                             if (!task.completed && task.recurrence != RecurrenceRule.NONE) {
-                                toast("Recurring task advanced (${task.recurrence.label})")
+                                toast("Recurring task advanced (${formatRecurrenceLabel(task.recurrence, task.recurrenceInterval)})")
                             }
                         },
                         onEditTask = { task ->
@@ -4463,26 +4485,29 @@ private fun TaskRowItem(
         )
 
         if (!hideDue && task.recurrence != RecurrenceRule.NONE) {
-            Icon(
-                Icons.Rounded.Repeat,
-                contentDescription = task.recurrence.label,
-                tint = colors.accentTasks,
-                modifier = Modifier.size(15.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Repeat,
+                    contentDescription = formatRecurrenceLabel(task.recurrence, task.recurrenceInterval),
+                    tint = colors.accentTasks,
+                    modifier = Modifier.size(14.dp)
+                )
+                if (task.recurrenceInterval > 1) {
+                    Text(
+                        text = "${task.recurrenceInterval}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accentTasks
+                    )
+                }
+            }
         }
 
         if (dueInfo != null) {
-            Text(
-                text = dueInfo.first,
-                fontSize = (12 * scale).sp,
-                fontWeight = if (dueInfo.second) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (dueInfo.second) colors.danger else colors.textMuted
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TaskEditorSheet(
     existing: TaskEntity?,
@@ -4497,11 +4522,46 @@ private fun TaskEditorSheet(
     var categoryId by remember { mutableStateOf(existing?.categoryId ?: defaultCatId) }
     var dueDate by remember { mutableStateOf(existing?.dueDateEpochDay) }
     var recurrence by remember { mutableStateOf(existing?.recurrence ?: RecurrenceRule.NONE) }
+    var recurrenceInterval by remember { mutableStateOf((existing?.recurrenceInterval ?: 1).coerceAtLeast(1)) }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     val selectedCat = categories.find { it.id == categoryId }
     val isShopping = selectedCat?.shoppingMode == true
     val today = remember { LocalDate.now().toEpochDay() }
+    val presetEpochs = remember(today) { setOf<Long?>(null, today, today + 1, today + 7) }
+    val isCustomDate = dueDate != null && !presetEpochs.contains(dueDate)
+    val customDateLabel = remember(dueDate) {
+        if (dueDate == null) "Pick Date…"
+        else LocalDate.ofEpochDay(dueDate!!).format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+    }
+
+    if (showDatePicker) {
+        val initialMillis = (dueDate ?: today).let {
+            LocalDate.ofEpochDay(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { millis ->
+                        dueDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                    }
+                    showDatePicker = false
+                }) {
+                    Text("Set Date", color = colors.accentTasks, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -4536,6 +4596,7 @@ private fun TaskEditorSheet(
                             categoryId = categoryId,
                             dueDateEpochDay = if (isShopping) null else dueDate,
                             recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                            recurrenceInterval = if (isShopping || recurrence == RecurrenceRule.NONE || recurrence == RecurrenceRule.WEEKDAYS) 1 else recurrenceInterval,
                             notes = notes
                         )
                         val rapid = isShopping && existing == null
@@ -4548,9 +4609,9 @@ private fun TaskEditorSheet(
             )
 
             Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 categories.forEach { cat ->
                     CategoryFilterChip(
@@ -4565,9 +4626,9 @@ private fun TaskEditorSheet(
 
             if (!isShopping) {
                 Text("Due Date", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val options = listOf(
                         "No Date" to null,
@@ -4584,12 +4645,37 @@ private fun TaskEditorSheet(
                             onClick = { dueDate = epoch }
                         )
                     }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isCustomDate) colors.accentTasks.copy(alpha = 0.14f) else colors.bgSurface,
+                        border = BorderStroke(1.dp, if (isCustomDate) colors.accentTasks else colors.border),
+                        modifier = Modifier.clickable { showDatePicker = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.CalendarMonth,
+                                contentDescription = "Pick Date",
+                                tint = if (isCustomDate) colors.accentTasks else colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isCustomDate) customDateLabel else "Pick Date…",
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isCustomDate) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isCustomDate) colors.accentTasks else colors.textSecondary
+                            )
+                        }
+                    }
                 }
 
                 Text("Repeat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     RecurrenceRule.entries.forEach { rule ->
                         CategoryFilterChip(
@@ -4597,8 +4683,77 @@ private fun TaskEditorSheet(
                             colorHex = null,
                             selected = recurrence == rule,
                             accent = colors.accentTasks,
-                            onClick = { recurrence = rule }
+                            onClick = {
+                                recurrence = rule
+                                if (rule == RecurrenceRule.NONE || rule == RecurrenceRule.WEEKDAYS) {
+                                    recurrenceInterval = 1
+                                }
+                            }
                         )
+                    }
+                }
+
+                if (recurrence != RecurrenceRule.NONE && recurrence != RecurrenceRule.WEEKDAYS) {
+                    val unitLabel = when (recurrence) {
+                        RecurrenceRule.DAILY -> if (recurrenceInterval == 1) "day" else "days"
+                        RecurrenceRule.WEEKLY -> if (recurrenceInterval == 1) "week" else "weeks"
+                        RecurrenceRule.MONTHLY -> if (recurrenceInterval == 1) "month" else "months"
+                        RecurrenceRule.YEARLY -> if (recurrenceInterval == 1) "year" else "years"
+                        else -> ""
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgSurfaceAlt,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Repeats: ${formatRecurrenceLabel(recurrence, recurrenceInterval)}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textPrimary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.bgSurface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.size(28.dp).clickable {
+                                        if (recurrenceInterval > 1) recurrenceInterval--
+                                    }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("−", fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    }
+                                }
+                                Text(
+                                    text = "$recurrenceInterval $unitLabel",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentTasks
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.bgSurface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.size(28.dp).clickable {
+                                        if (recurrenceInterval < 30) recurrenceInterval++
+                                    }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("+", fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4630,6 +4785,7 @@ private fun TaskEditorSheet(
                                 categoryId = categoryId,
                                 dueDateEpochDay = if (isShopping) null else dueDate,
                                 recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                                recurrenceInterval = if (isShopping || recurrence == RecurrenceRule.NONE || recurrence == RecurrenceRule.WEEKDAYS) 1 else recurrenceInterval,
                                 notes = notes
                             )
                             onSave(entity, false)

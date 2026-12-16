@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 data class WidgetLaunchAction(
@@ -445,7 +446,7 @@ fun LocusApp(
                         onToggleTask = { task ->
                             viewModel.toggleTask(task)
                             if (!task.completed && task.recurrence != RecurrenceRule.NONE) {
-                                toast("Recurring task advanced (${task.recurrence.label})")
+                                toast("Recurring task advanced (${formatRecurrenceLabel(task.recurrence, task.recurrenceInterval)})")
                             }
                         },
                         onEditTask = { task ->
@@ -1142,26 +1143,29 @@ private fun TaskRowItem(
         )
 
         if (!hideDue && task.recurrence != RecurrenceRule.NONE) {
-            Icon(
-                Icons.Rounded.Repeat,
-                contentDescription = task.recurrence.label,
-                tint = colors.accentTasks,
-                modifier = Modifier.size(15.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Repeat,
+                    contentDescription = formatRecurrenceLabel(task.recurrence, task.recurrenceInterval),
+                    tint = colors.accentTasks,
+                    modifier = Modifier.size(14.dp)
+                )
+                if (task.recurrenceInterval > 1) {
+                    Text(
+                        text = "${task.recurrenceInterval}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accentTasks
+                    )
+                }
+            }
         }
 
         if (dueInfo != null) {
-            Text(
-                text = dueInfo.first,
-                fontSize = (12 * scale).sp,
-                fontWeight = if (dueInfo.second) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (dueInfo.second) colors.danger else colors.textMuted
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TaskEditorSheet(
     existing: TaskEntity?,
@@ -1176,11 +1180,46 @@ private fun TaskEditorSheet(
     var categoryId by remember { mutableStateOf(existing?.categoryId ?: defaultCatId) }
     var dueDate by remember { mutableStateOf(existing?.dueDateEpochDay) }
     var recurrence by remember { mutableStateOf(existing?.recurrence ?: RecurrenceRule.NONE) }
+    var recurrenceInterval by remember { mutableStateOf((existing?.recurrenceInterval ?: 1).coerceAtLeast(1)) }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     val selectedCat = categories.find { it.id == categoryId }
     val isShopping = selectedCat?.shoppingMode == true
     val today = remember { LocalDate.now().toEpochDay() }
+    val presetEpochs = remember(today) { setOf<Long?>(null, today, today + 1, today + 7) }
+    val isCustomDate = dueDate != null && !presetEpochs.contains(dueDate)
+    val customDateLabel = remember(dueDate) {
+        if (dueDate == null) "Pick Date…"
+        else LocalDate.ofEpochDay(dueDate!!).format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+    }
+
+    if (showDatePicker) {
+        val initialMillis = (dueDate ?: today).let {
+            LocalDate.ofEpochDay(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { millis ->
+                        dueDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                    }
+                    showDatePicker = false
+                }) {
+                    Text("Set Date", color = colors.accentTasks, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1215,6 +1254,7 @@ private fun TaskEditorSheet(
                             categoryId = categoryId,
                             dueDateEpochDay = if (isShopping) null else dueDate,
                             recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                            recurrenceInterval = if (isShopping || recurrence == RecurrenceRule.NONE || recurrence == RecurrenceRule.WEEKDAYS) 1 else recurrenceInterval,
                             notes = notes
                         )
                         val rapid = isShopping && existing == null
@@ -1227,9 +1267,9 @@ private fun TaskEditorSheet(
             )
 
             Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 categories.forEach { cat ->
                     CategoryFilterChip(
@@ -1244,9 +1284,9 @@ private fun TaskEditorSheet(
 
             if (!isShopping) {
                 Text("Due Date", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val options = listOf(
                         "No Date" to null,
@@ -1263,12 +1303,37 @@ private fun TaskEditorSheet(
                             onClick = { dueDate = epoch }
                         )
                     }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isCustomDate) colors.accentTasks.copy(alpha = 0.14f) else colors.bgSurface,
+                        border = BorderStroke(1.dp, if (isCustomDate) colors.accentTasks else colors.border),
+                        modifier = Modifier.clickable { showDatePicker = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.CalendarMonth,
+                                contentDescription = "Pick Date",
+                                tint = if (isCustomDate) colors.accentTasks else colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isCustomDate) customDateLabel else "Pick Date…",
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isCustomDate) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isCustomDate) colors.accentTasks else colors.textSecondary
+                            )
+                        }
+                    }
                 }
 
                 Text("Repeat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     RecurrenceRule.entries.forEach { rule ->
                         CategoryFilterChip(
@@ -1276,8 +1341,77 @@ private fun TaskEditorSheet(
                             colorHex = null,
                             selected = recurrence == rule,
                             accent = colors.accentTasks,
-                            onClick = { recurrence = rule }
+                            onClick = {
+                                recurrence = rule
+                                if (rule == RecurrenceRule.NONE || rule == RecurrenceRule.WEEKDAYS) {
+                                    recurrenceInterval = 1
+                                }
+                            }
                         )
+                    }
+                }
+
+                if (recurrence != RecurrenceRule.NONE && recurrence != RecurrenceRule.WEEKDAYS) {
+                    val unitLabel = when (recurrence) {
+                        RecurrenceRule.DAILY -> if (recurrenceInterval == 1) "day" else "days"
+                        RecurrenceRule.WEEKLY -> if (recurrenceInterval == 1) "week" else "weeks"
+                        RecurrenceRule.MONTHLY -> if (recurrenceInterval == 1) "month" else "months"
+                        RecurrenceRule.YEARLY -> if (recurrenceInterval == 1) "year" else "years"
+                        else -> ""
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgSurfaceAlt,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Repeats: ${formatRecurrenceLabel(recurrence, recurrenceInterval)}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textPrimary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.bgSurface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.size(28.dp).clickable {
+                                        if (recurrenceInterval > 1) recurrenceInterval--
+                                    }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("−", fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    }
+                                }
+                                Text(
+                                    text = "$recurrenceInterval $unitLabel",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentTasks
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.bgSurface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.size(28.dp).clickable {
+                                        if (recurrenceInterval < 30) recurrenceInterval++
+                                    }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("+", fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1309,6 +1443,7 @@ private fun TaskEditorSheet(
                                 categoryId = categoryId,
                                 dueDateEpochDay = if (isShopping) null else dueDate,
                                 recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                                recurrenceInterval = if (isShopping || recurrence == RecurrenceRule.NONE || recurrence == RecurrenceRule.WEEKDAYS) 1 else recurrenceInterval,
                                 notes = notes
                             )
                             onSave(entity, false)

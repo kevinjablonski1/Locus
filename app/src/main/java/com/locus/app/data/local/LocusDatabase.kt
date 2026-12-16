@@ -2,11 +2,13 @@ package com.locus.app.data.local
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
 import java.time.LocalDate
 
 enum class AppModule { TASKS, IDEAS, COMMONPLACE }
@@ -14,8 +16,30 @@ enum class AppModule { TASKS, IDEAS, COMMONPLACE }
 enum class RecurrenceRule(val label: String) {
     NONE("None"),
     DAILY("Daily"),
+    WEEKDAYS("Weekdays"),
     WEEKLY("Weekly"),
-    MONTHLY("Monthly")
+    MONTHLY("Monthly"),
+    YEARLY("Yearly")
+}
+
+fun formatRecurrenceLabel(rule: RecurrenceRule, interval: Int = 1): String {
+    val n = interval.coerceAtLeast(1)
+    return when (rule) {
+        RecurrenceRule.NONE -> "None"
+        RecurrenceRule.WEEKDAYS -> "Weekdays"
+        RecurrenceRule.DAILY -> if (n == 1) "Daily" else "Every $n days"
+        RecurrenceRule.WEEKLY -> when (n) {
+            1 -> "Weekly"
+            2 -> "Biweekly"
+            else -> "Every $n weeks"
+        }
+        RecurrenceRule.MONTHLY -> when (n) {
+            1 -> "Monthly"
+            3 -> "Quarterly"
+            else -> "Every $n months"
+        }
+        RecurrenceRule.YEARLY -> if (n == 1) "Yearly" else "Every $n years"
+    }
 }
 
 enum class TranscriptionStatus { NONE, PENDING, DONE, FAILED }
@@ -25,7 +49,8 @@ class LocusTypeConverters {
     @TypeConverter fun toModule(value: String): AppModule = AppModule.valueOf(value)
 
     @TypeConverter fun fromRecurrence(value: RecurrenceRule): String = value.name
-    @TypeConverter fun toRecurrence(value: String): RecurrenceRule = RecurrenceRule.valueOf(value)
+    @TypeConverter fun toRecurrence(value: String): RecurrenceRule =
+        runCatching { RecurrenceRule.valueOf(value) }.getOrDefault(RecurrenceRule.NONE)
 
     @TypeConverter fun fromTranscription(value: TranscriptionStatus): String = value.name
     @TypeConverter fun toTranscription(value: String): TranscriptionStatus = TranscriptionStatus.valueOf(value)
@@ -59,6 +84,7 @@ data class TaskEntity(
     val categoryId: Long?,
     val dueDateEpochDay: Long? = null,
     val recurrence: RecurrenceRule = RecurrenceRule.NONE,
+    val recurrenceInterval: Int = 1,
     val completed: Boolean = false,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis()
@@ -184,10 +210,19 @@ interface TaskDao {
     suspend fun toggleTaskCompletion(task: TaskEntity) {
         if (!task.completed && task.recurrence != RecurrenceRule.NONE) {
             val baseDate = task.dueDateEpochDay?.let { LocalDate.ofEpochDay(it) } ?: LocalDate.now()
+            val step = task.recurrenceInterval.coerceAtLeast(1).toLong()
             val nextDate = when (task.recurrence) {
-                RecurrenceRule.DAILY -> baseDate.plusDays(1)
-                RecurrenceRule.WEEKLY -> baseDate.plusWeeks(1)
-                RecurrenceRule.MONTHLY -> baseDate.plusMonths(1)
+                RecurrenceRule.DAILY -> baseDate.plusDays(step)
+                RecurrenceRule.WEEKDAYS -> {
+                    var d = baseDate.plusDays(1)
+                    while (d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY) {
+                        d = d.plusDays(1)
+                    }
+                    d
+                }
+                RecurrenceRule.WEEKLY -> baseDate.plusWeeks(step)
+                RecurrenceRule.MONTHLY -> baseDate.plusMonths(step)
+                RecurrenceRule.YEARLY -> baseDate.plusYears(step)
                 RecurrenceRule.NONE -> baseDate
             }
             upsert(task.copy(dueDateEpochDay = nextDate.toEpochDay(), completed = false))
@@ -256,7 +291,7 @@ interface CommonplaceDao {
         CommonplaceEntryEntity::class,
         CommonplaceEntryTagCrossRef::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(LocusTypeConverters::class)
@@ -271,6 +306,12 @@ abstract class LocusDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: LocusDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN recurrenceInterval INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): LocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -278,6 +319,7 @@ abstract class LocusDatabase : RoomDatabase() {
                     LocusDatabase::class.java,
                     "locus.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }

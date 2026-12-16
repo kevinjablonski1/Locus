@@ -59,6 +59,7 @@ class BackupManager(private val context: Context) {
                         put("categoryId", t.categoryId ?: JSONObject.NULL)
                         put("dueDateEpochDay", t.dueDateEpochDay ?: JSONObject.NULL)
                         put("recurrence", t.recurrence.name)
+                        put("recurrenceInterval", t.recurrenceInterval)
                         put("completed", t.completed)
                         put("notes", t.notes)
                         put("createdAt", t.createdAt)
@@ -230,6 +231,7 @@ class BackupManager(private val context: Context) {
             existingTaskTitles.add(taskDedupeKey)
 
             val rec = runCatching { RecurrenceRule.valueOf(obj.optString("recurrence")) }.getOrDefault(RecurrenceRule.NONE)
+            val recInterval = obj.optInt("recurrenceInterval", 1).coerceAtLeast(1)
             val dueVal = if (obj.isNull("dueDateEpochDay")) null else obj.optLong("dueDateEpochDay")
             taskDao.upsert(
                 TaskEntity(
@@ -237,6 +239,7 @@ class BackupManager(private val context: Context) {
                     categoryId = defaultTaskCat,
                     dueDateEpochDay = dueVal,
                     recurrence = rec,
+                    recurrenceInterval = recInterval,
                     completed = obj.optBoolean("completed", false),
                     notes = notesVal,
                     createdAt = obj.optLong("createdAt", System.currentTimeMillis())
