@@ -465,7 +465,8 @@ class LocusCommonplaceWidget : GlanceAppWidget() {
         val initialUserPrefs = withContext(Dispatchers.IO) { prefs.userPrefs.first() }
 
         provideContent {
-            val entries by db.commonplaceDao().observeAllWithTags().collectAsState(initial = initialEntries)
+            val allEntries by db.commonplaceDao().observeAllWithTags().collectAsState(initial = initialEntries)
+            val entries = allEntries.filter { it.entry.deletedAt == null }
             val idx by prefs.widgetCommonplaceIndex.collectAsState(initial = initialIdx)
             val userPrefs by prefs.userPrefs.collectAsState(initial = initialUserPrefs)
 

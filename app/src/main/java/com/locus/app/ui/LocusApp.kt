@@ -118,6 +118,7 @@ fun LocusApp(
     // Overlays & Sheets
     var showSearch by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showTrash by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showNewTaskSheet by remember { mutableStateOf(false) }
     var showVoiceRecorder by remember { mutableStateOf(false) }
@@ -138,15 +139,16 @@ fun LocusApp(
 
     LaunchedEffect(toastEvent?.id) {
         val ev = toastEvent ?: return@LaunchedEffect
+        val hasUndo = ev.undoAction != UndoAction.NONE
         val result = snackbarHostState.showSnackbar(
             message = ev.message,
-            actionLabel = if (ev.canUndoTask) "Undo" else null,
+            actionLabel = if (hasUndo) "Undo" else null,
             duration = SnackbarDuration.Short
         )
-        if (result == SnackbarResult.ActionPerformed && ev.canUndoTask) {
-            viewModel.undoLastTaskToggle()
-        } else if (ev.canUndoTask) {
-            viewModel.clearUndoTask()
+        if (result == SnackbarResult.ActionPerformed && hasUndo) {
+            viewModel.performUndo(ev.undoAction)
+        } else if (hasUndo) {
+            viewModel.clearPendingUndo(ev.undoAction)
         }
         if (toastEvent?.id == ev.id) {
             viewModel.clearToast()
@@ -239,6 +241,10 @@ fun LocusApp(
             AppModule.IDEAS -> selectedIdeaCat
             AppModule.COMMONPLACE -> selectedCpCat
         }
+        val activeCommonplace = remember(commonplace) { commonplace.filter { it.entry.deletedAt == null } }
+        val trashedIdeas = remember(ideas) { ideas.filter { it.deletedAt != null } }
+        val trashedCommonplace = remember(commonplace) { commonplace.filter { it.entry.deletedAt != null } }
+        val totalTrashedCount = trashedIdeas.size + trashedCommonplace.size
 
         Box(modifier = Modifier.fillMaxSize().background(colors.bgApp)) {
             Scaffold(
@@ -249,23 +255,44 @@ fun LocusApp(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                                .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = when (currentTab) {
-                                    AppModule.TASKS -> "Tasks"
-                                    AppModule.IDEAS -> "Ideas"
-                                    AppModule.COMMONPLACE -> "Commonplace"
-                                },
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(activeAccent)
+                                    )
+                                    Text(
+                                        text = "LOCUS",
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 2.2.sp,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                Text(
+                                    text = when (currentTab) {
+                                        AppModule.TASKS -> "Tasks"
+                                        AppModule.IDEAS -> "Ideas"
+                                        AppModule.COMMONPLACE -> "Commonplace"
+                                    },
+                                    fontSize = 25.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (currentTab == AppModule.COMMONPLACE && commonplace.isNotEmpty()) {
-                                    IconButton(onClick = { activeCpId = commonplace.random().entry.id }) {
+                                if (currentTab == AppModule.COMMONPLACE && activeCommonplace.isNotEmpty()) {
+                                    IconButton(onClick = { activeCpId = activeCommonplace.random().entry.id }) {
                                         Icon(Icons.Rounded.Shuffle, contentDescription = "Random Passage", tint = colors.textSecondary)
                                     }
                                 }
@@ -486,12 +513,14 @@ fun LocusApp(
                             showArchived = showArchivedIdeas,
                             playingIdeaId = playingIdeaId,
                             onToggleShowArchived = { showArchivedIdeas = !showArchivedIdeas },
+                            onOpenTrash = { showTrash = true },
                             onTogglePlay = viewModel::togglePlayIdeaAudio,
                             onOpenIdea = { activeIdeaId = it.id }
                         )
                         AppModule.COMMONPLACE -> CommonplaceFeed(
                             entries = commonplace,
                             selectedCatId = selectedCpCat,
+                            onOpenTrash = { showTrash = true },
                             onOpenEntry = { activeCpId = it.entry.id }
                         )
                     }
@@ -515,8 +544,8 @@ fun LocusApp(
                             editingTask = null
                         }
                     },
-                    onDelete = {
-                        viewModel.deleteTask(it)
+                    onDelete = { entity ->
+                        viewModel.deleteTask(entity)
                         showNewTaskSheet = false
                         editingTask = null
                     }
@@ -529,22 +558,26 @@ fun LocusApp(
                     defaultCatId = selectedIdeaCat ?: ideaCats.firstOrNull()?.id,
                     whisperReady = whisperReady,
                     onDismiss = { showVoiceRecorder = false },
-                    onSave = { path, dur, catId, note ->
+                    onSave = { relPath, durSec, catId, quickNote ->
+                        viewModel.saveVoiceIdea(relPath, durSec, catId, quickNote)
                         showVoiceRecorder = false
-                        viewModel.saveVoiceIdea(path, dur, catId, note)
                     }
                 )
             }
 
             if (showNewIdeaSheet) {
-                NewIdeaSheet(
+                IdeaCaptureSheet(
                     initialText = prefillIdeaText,
                     categories = ideaCats,
                     defaultCatId = selectedIdeaCat ?: ideaCats.firstOrNull()?.id,
-                    onDismiss = { showNewIdeaSheet = false },
+                    onDismiss = {
+                        showNewIdeaSheet = false
+                        prefillIdeaText = ""
+                    },
                     onSave = { text, catId ->
                         viewModel.saveIdea(IdeaEntity(text = text, categoryId = catId))
                         showNewIdeaSheet = false
+                        prefillIdeaText = ""
                     }
                 )
             }
@@ -559,11 +592,35 @@ fun LocusApp(
                     onDismiss = {
                         showNewCpSheet = false
                         editingCp = null
+                        prefillCpText = ""
+                        prefillCpPoem = false
                     },
-                    onSave = { entity, tagIds ->
-                        viewModel.saveCommonplace(entity, tagIds)
+                    onSave = { entry, tagIds ->
+                        viewModel.saveCommonplace(entry, tagIds)
                         showNewCpSheet = false
                         editingCp = null
+                        prefillCpText = ""
+                        prefillCpPoem = false
+                    }
+                )
+            }
+
+            if (pendingShareText != null) {
+                ShareChooserDialog(
+                    sharedText = pendingShareText!!,
+                    onDismiss = { pendingShareText = null },
+                    onSaveToIdeas = { txt ->
+                        pendingShareText = null
+                        currentTab = AppModule.IDEAS
+                        prefillIdeaText = txt
+                        showNewIdeaSheet = true
+                    },
+                    onSaveToCommonplace = { txt ->
+                        pendingShareText = null
+                        currentTab = AppModule.COMMONPLACE
+                        prefillCpText = txt
+                        prefillCpPoem = false
+                        showNewCpSheet = true
                     }
                 )
             }
@@ -576,11 +633,11 @@ fun LocusApp(
                     categories = ideaCats,
                     isPlaying = playingIdeaId == activeIdea.id,
                     whisperReady = whisperReady,
+                    onBack = { activeIdeaId = null },
                     onTogglePlay = { viewModel.togglePlayIdeaAudio(activeIdea) },
                     onRewind10s = viewModel::rewindPlaying10s,
-                    onTranscribeNow = { viewModel.transcribeIdea(activeIdea) },
                     onDeleteAudio = { viewModel.deleteIdeaAudio(activeIdea) },
-                    onBack = { activeIdeaId = null },
+                    onTranscribe = { viewModel.transcribeIdea(activeIdea) },
                     onSave = { updated ->
                         viewModel.saveIdea(updated)
                         activeIdeaId = null
@@ -594,7 +651,7 @@ fun LocusApp(
                         activeIdeaId = null
                     },
                     onDelete = {
-                        viewModel.deleteIdea(activeIdea)
+                        viewModel.trashIdea(activeIdea)
                         activeIdeaId = null
                     }
                 )
@@ -611,7 +668,7 @@ fun LocusApp(
                         activeCpId = null
                     },
                     onDelete = {
-                        viewModel.deleteCommonplace(activeCp.entry)
+                        viewModel.trashCommonplace(activeCp.entry)
                         activeCpId = null
                     }
                 )
@@ -637,8 +694,8 @@ fun LocusApp(
             if (showSearch) {
                 GlobalSearchScreen(
                     tasks = tasks,
-                    ideas = ideas,
-                    commonplace = commonplace,
+                    ideas = ideas.filter { it.deletedAt == null },
+                    commonplace = activeCommonplace,
                     onClose = { showSearch = false },
                     onSelectTask = { t ->
                         showSearch = false
@@ -663,11 +720,16 @@ fun LocusApp(
                     userPrefs = userPrefs,
                     allCategories = allCategories,
                     initialModule = currentTab,
+                    trashedCount = totalTrashedCount,
                     whisperReady = whisperReady,
                     whisperProgress = whisperProgress,
                     whisperStatus = whisperStatus,
                     onDownloadWhisper = viewModel::downloadWhisperModel,
                     onDeleteWhisper = viewModel::deleteWhisperModel,
+                    onOpenTrash = {
+                        showSettings = false
+                        showTrash = true
+                    },
                     onPickBackupFolder = viewModel::setBackupFolder,
                     onToggleWeeklyBackup = viewModel::setWeeklyAutoBackup,
                     onBackupNow = viewModel::backupToFolderNow,
@@ -684,41 +746,16 @@ fun LocusApp(
                 )
             }
 
-            // Android Share Sheet routing dialog
-            if (pendingShareText != null) {
-                AlertDialog(
-                    onDismissRequest = { pendingShareText = null },
-                    containerColor = colors.bgSurface,
-                    title = { Text("Save Shared Text to Locus", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-                    text = {
-                        Text(
-                            text = pendingShareText!!.take(220),
-                            color = colors.textSecondary,
-                            maxLines = 5,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            prefillCpText = pendingShareText!!
-                            prefillCpPoem = false
-                            pendingShareText = null
-                            currentTab = AppModule.COMMONPLACE
-                            showNewCpSheet = true
-                        }) {
-                            Text("Commonplace", color = colors.accentCommonplace, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = {
-                            prefillIdeaText = pendingShareText!!
-                            pendingShareText = null
-                            currentTab = AppModule.IDEAS
-                            showNewIdeaSheet = true
-                        }) {
-                            Text("Ideas", color = colors.accentIdeas, fontWeight = FontWeight.Bold)
-                        }
-                    }
+            if (showTrash) {
+                TrashScreen(
+                    trashedIdeas = trashedIdeas,
+                    trashedCommonplace = trashedCommonplace,
+                    onBack = { showTrash = false },
+                    onRestoreIdea = viewModel::restoreIdeaFromTrash,
+                    onDeleteIdeaForever = viewModel::permanentlyDeleteIdea,
+                    onRestoreCommonplace = viewModel::restoreCommonplaceFromTrash,
+                    onDeleteCommonplaceForever = viewModel::permanentlyDeleteCommonplace,
+                    onEmptyTrash = viewModel::emptyTrash
                 )
             }
         }
@@ -1347,15 +1384,18 @@ private fun IdeasFeed(
     showArchived: Boolean,
     playingIdeaId: Long?,
     onToggleShowArchived: () -> Unit,
+    onOpenTrash: () -> Unit,
     onTogglePlay: (IdeaEntity) -> Unit,
     onOpenIdea: (IdeaEntity) -> Unit
 ) {
     val colors = LocalLocusColors.current
     val scale = LocalFontScale.current
     val catMap = remember(categories) { categories.associateBy { it.id } }
-    val archivedCount = remember(ideas) { ideas.count { it.archived } }
-    val filtered = remember(ideas, selectedCatId, showArchived) {
-        ideas.filter { it.archived == showArchived && (selectedCatId == null || it.categoryId == selectedCatId) }
+    val activeIdeas = remember(ideas) { ideas.filter { it.deletedAt == null } }
+    val trashedCount = remember(ideas) { ideas.count { it.deletedAt != null } }
+    val archivedCount = remember(activeIdeas) { activeIdeas.count { it.archived } }
+    val filtered = remember(activeIdeas, selectedCatId, showArchived) {
+        activeIdeas.filter { it.archived == showArchived && (selectedCatId == null || it.categoryId == selectedCatId) }
     }
 
     LazyColumn(
@@ -1363,7 +1403,7 @@ private fun IdeasFeed(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (archivedCount > 0 || showArchived) {
+        if (archivedCount > 0 || showArchived || trashedCount > 0) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1376,13 +1416,26 @@ private fun IdeasFeed(
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textSecondary
                     )
-                    Text(
-                        if (showArchived) "Back to Active" else "Archived ($archivedCount)",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.accentIdeas,
-                        modifier = Modifier.clickable(onClick = onToggleShowArchived)
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (archivedCount > 0 || showArchived) {
+                            Text(
+                                if (showArchived) "Back to Active" else "Archived ($archivedCount)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.accentIdeas,
+                                modifier = Modifier.clickable(onClick = onToggleShowArchived)
+                            )
+                        }
+                        if (trashedCount > 0) {
+                            Text(
+                                "Trash ($trashedCount)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textMuted,
+                                modifier = Modifier.clickable(onClick = onOpenTrash)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1391,7 +1444,7 @@ private fun IdeasFeed(
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        if (showArchived) "No archived ideas." else "No ideas here yet. Tap the mic or pencil to capture one.",
+                        if (showArchived) "No archived ideas." else "No ideas yet. Tap the mic or pencil to capture one.",
                         color = colors.textMuted,
                         fontSize = 14.sp
                     )
@@ -1400,7 +1453,7 @@ private fun IdeasFeed(
         } else {
             items(filtered, key = { it.id }) { idea ->
                 val cat = idea.categoryId?.let { catMap[it] }
-                val isPlaying = playingIdeaId == idea.id
+                val playing = playingIdeaId == idea.id
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.bgSurface,
@@ -1411,45 +1464,26 @@ private fun IdeasFeed(
                     modifier = Modifier.fillMaxWidth().clickable { onOpenIdea(idea) }
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!idea.audioFilePath.isNullOrBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        if (idea.audioFilePath != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (playing) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
+                                modifier = Modifier.clickable { onTogglePlay(idea) }
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
-                                    modifier = Modifier.clickable { onTogglePlay(idea) }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = "Play voice memo",
-                                            tint = if (isPlaying) Color.White else colors.accentIdeas,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = if (isPlaying) "Playing…" else formatSeconds(idea.audioDurationSec),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isPlaying) Color.White else colors.accentIdeas
-                                        )
-                                    }
-                                }
-                                if (idea.transcriptionStatus == TranscriptionStatus.PENDING) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.accentIdeas
-                                    )
-                                    Text("Transcribing…", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.accentIdeas)
-                                }
+                                Text(
+                                    text = when {
+                                        idea.transcriptionStatus == TranscriptionStatus.PENDING -> "🎙 Transcribing…"
+                                        playing -> "❚❚ Playing (${formatSeconds(idea.audioDurationSec)})"
+                                        else -> "▶ ${formatSeconds(idea.audioDurationSec)}"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (playing) Color.White else colors.accentIdeas,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
                             }
                         }
+
                         Text(
                             text = idea.text,
                             fontSize = (14.5 * scale).sp,
@@ -1458,6 +1492,7 @@ private fun IdeasFeed(
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1469,7 +1504,7 @@ private fun IdeasFeed(
                                     Text(cat.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.textSecondary)
                                 }
                             }
-                            Text(formatTimestamp(idea.createdAt), fontSize = 12.sp, color = colors.textMuted)
+                            Text(formatTimestamp(idea.createdAt), fontSize = 11.5.sp, color = colors.textMuted)
                         }
                     }
                 }
@@ -1478,7 +1513,7 @@ private fun IdeasFeed(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceRecorderSheet(
     categories: List<CategoryEntity>,
@@ -1491,30 +1526,21 @@ private fun VoiceRecorderSheet(
     val colors = LocalLocusColors.current
     val recorder = remember { WavAudioRecorder(context) }
     val amplitude by recorder.amplitude.collectAsStateWithLifecycle()
-
     var elapsedSec by remember { mutableStateOf(0) }
-    var catId by remember { mutableStateOf(defaultCatId) }
+    var selectedCatId by remember { mutableStateOf(defaultCatId) }
     var quickNote by remember { mutableStateOf("") }
-    var savedSuccessfully by remember { mutableStateOf(false) }
-    val barHistory = remember { mutableStateListOf(0.15f, 0.2f, 0.15f, 0.25f, 0.18f, 0.2f, 0.15f, 0.22f, 0.16f, 0.2f, 0.15f) }
-
-    DisposableEffect(Unit) {
-        recorder.start()
-        onDispose {
-            if (!savedSuccessfully) recorder.cancel()
-        }
-    }
+    var started by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        while (true) {
+        started = recorder.start()
+        while (started) {
             delay(1000)
             elapsedSec++
         }
     }
 
-    LaunchedEffect(amplitude) {
-        barHistory.removeAt(0)
-        barHistory.add(amplitude.coerceIn(0.12f, 1f))
+    DisposableEffect(Unit) {
+        onDispose { recorder.cancel() }
     }
 
     ModalBottomSheet(
@@ -1530,60 +1556,69 @@ private fun VoiceRecorderSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                "RECORDING VOICE IDEA (16 kHz WAV)",
-                fontSize = 11.sp,
+                text = if (started) "RECORDING VOICE IDEA" else "MICROPHONE UNAVAILABLE",
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
                 color = colors.accentIdeas
             )
             Text(
-                formatSeconds(elapsedSec),
+                text = formatSeconds(elapsedSec),
                 fontSize = 34.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary
             )
 
+            // Live amplitude bars
             Row(
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.height(42.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                barHistory.forEach { level ->
+                val weights = listOf(0.45f, 0.7f, 0.95f, 0.6f, 1.0f, 0.8f, 0.9f, 0.55f, 0.75f, 0.45f)
+                weights.forEach { w ->
+                    val barH = (8 + (32 * amplitude * w)).dp
                     Box(
                         modifier = Modifier
                             .width(4.dp)
-                            .height((8 + level * 34).dp)
+                            .height(barH)
                             .clip(CircleShape)
                             .background(colors.accentIdeas)
                     )
                 }
             }
 
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("File to Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    categories.forEach { cat ->
-                        CategoryFilterChip(
-                            label = cat.name,
-                            colorHex = cat.colorHex,
-                            selected = catId == cat.id,
-                            accent = colors.accentIdeas,
-                            onClick = { catId = cat.id }
-                        )
-                    }
+            Text(
+                text = if (whisperReady) "Will transcribe offline with Whisper small.en"
+                else "Saves audio locally · Download Whisper in Settings for offline transcription",
+                fontSize = 12.sp,
+                color = colors.textMuted
+            )
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    CategoryFilterChip(
+                        label = cat.name,
+                        colorHex = cat.colorHex,
+                        selected = selectedCatId == cat.id,
+                        accent = colors.accentIdeas,
+                        onClick = { selectedCatId = cat.id }
+                    )
                 }
             }
 
             OutlinedTextField(
                 value = quickNote,
                 onValueChange = { quickNote = it },
-                placeholder = { Text("Optional quick title or note…") },
+                placeholder = { Text("Optional label or note…") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
@@ -1604,26 +1639,25 @@ private fun VoiceRecorderSheet(
                     onClick = {
                         val saved = recorder.stopAndSave()
                         if (saved != null) {
-                            savedSuccessfully = true
-                            onSave(saved.first, saved.second, catId, quickNote)
+                            onSave(saved.first, saved.second, selectedCatId, quickNote)
                         } else {
                             onDismiss()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1.4f)
+                    modifier = Modifier.weight(1.5f)
                 ) {
-                    Text(if (whisperReady) "Save & Transcribe" else "Save Recording")
+                    Text(if (whisperReady) "Save & Transcribe" else "Save Voice Note")
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun NewIdeaSheet(
+private fun IdeaCaptureSheet(
     initialText: String = "",
     categories: List<CategoryEntity>,
     defaultCatId: Long?,
@@ -1655,10 +1689,9 @@ private fun NewIdeaSheet(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             )
-            Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 categories.forEach { cat ->
                     CategoryFilterChip(
@@ -1682,30 +1715,35 @@ private fun NewIdeaSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IdeaDetailScreen(
     idea: IdeaEntity,
     categories: List<CategoryEntity>,
     isPlaying: Boolean,
     whisperReady: Boolean,
+    onBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onRewind10s: () -> Unit,
-    onTranscribeNow: () -> Unit,
     onDeleteAudio: () -> Unit,
-    onBack: () -> Unit,
+    onTranscribe: () -> Unit,
     onSave: (IdeaEntity) -> Unit,
     onToggleArchive: () -> Unit,
     onPromoteToTask: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
     var text by remember(idea.id, idea.text) { mutableStateOf(idea.text) }
-    var catId by remember(idea.id) { mutableStateOf(idea.categoryId) }
+    var catId by remember(idea.id, idea.categoryId) { mutableStateOf(idea.categoryId) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
-                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bgSurface)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1720,79 +1758,62 @@ private fun IdeaDetailScreen(
             HorizontalDivider(color = colors.border)
 
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (!idea.audioFilePath.isNullOrBlank()) {
+                if (idea.audioFilePath != null) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = colors.bgSurface,
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isPlaying) colors.accentIdeas else colors.accentIdeas.copy(alpha = 0.14f),
-                                    modifier = Modifier.clickable(onClick = onTogglePlay)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Button(
+                                        onClick = onTogglePlay,
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                     ) {
-                                        Icon(
-                                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = "Play",
-                                            tint = if (isPlaying) Color.White else colors.accentIdeas,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            if (isPlaying) "Pause" else formatSeconds(idea.audioDurationSec),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isPlaying) Color.White else colors.accentIdeas
-                                        )
+                                        Text(if (isPlaying) "❚❚ Pause" else "▶ ${formatSeconds(idea.audioDurationSec)}", fontSize = 12.5.sp)
+                                    }
+                                    if (isPlaying) {
+                                        OutlinedButton(
+                                            onClick = onRewind10s,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("↺ 10s", fontSize = 12.sp)
+                                        }
                                     }
                                 }
-                                IconButton(onClick = onRewind10s, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = colors.textSecondary)
+                                TextButton(onClick = onDeleteAudio) {
+                                    Text("Delete Audio", color = colors.danger, fontSize = 12.sp)
                                 }
                             }
-                            TextButton(onClick = onDeleteAudio) {
-                                Text("Delete Audio", color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            if (whisperReady && idea.transcriptionStatus != TranscriptionStatus.PENDING) {
+                                OutlinedButton(
+                                    onClick = onTranscribe,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (idea.transcriptionStatus == TranscriptionStatus.DONE) "Re-transcribe Offline (Whisper)"
+                                        else "Transcribe Offline (Whisper)",
+                                        fontSize = 12.5.sp
+                                    )
+                                }
                             }
-                        }
-                    }
-
-                    if (whisperReady && idea.transcriptionStatus != TranscriptionStatus.PENDING) {
-                        OutlinedButton(
-                            onClick = onTranscribeNow,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (idea.transcriptionStatus == TranscriptionStatus.DONE) "Re-transcribe Offline (Whisper)"
-                                else "Transcribe Offline with Whisper"
-                            )
-                        }
-                    } else if (idea.transcriptionStatus == TranscriptionStatus.PENDING) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accentIdeas)
-                            Text("Whisper small.en is transcribing offline…", fontSize = 13.sp, color = colors.accentIdeas)
                         }
                     }
                 }
@@ -1800,15 +1821,16 @@ private fun IdeaDetailScreen(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
+                    textStyle = LocalTextStyle.current.copy(fontSize = (15.5 * scale).sp, lineHeight = (23 * scale).sp),
                     minLines = 7,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
                 )
 
                 Text("Category", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     categories.forEach { cat ->
                         CategoryFilterChip(
@@ -1822,11 +1844,7 @@ private fun IdeaDetailScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = onToggleArchive,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
+                    OutlinedButton(onClick = onToggleArchive, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
                         Text(if (idea.archived) "Restore" else "Archive")
                     }
                     Button(
@@ -1844,7 +1862,7 @@ private fun IdeaDetailScreen(
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 ) {
-                    Text("Delete Idea")
+                    Text("Move to Trash")
                 }
             }
         }
@@ -1852,109 +1870,22 @@ private fun IdeaDetailScreen(
 }
 
 /* ============================================================================
-   MODULE 3: COMMONPLACE FEED, OCR SELECTION, READER & EDITOR
+   MODULE 3: COMMONPLACE FEED, READER, EDITOR, OCR & SHARE CHOOSER
    ============================================================================ */
-
-@Composable
-private fun OcrSelectionScreen(
-    blocks: List<OcrBlock>,
-    onCancel: () -> Unit,
-    onRetake: () -> Unit,
-    onExtract: (String, Boolean) -> Unit
-) {
-    val colors = LocalLocusColors.current
-    var selectedIds by remember(blocks) { mutableStateOf(setOfNotNull(blocks.firstOrNull()?.id)) }
-    var preserveLineBreaks by remember { mutableStateOf(false) }
-
-    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onCancel) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = colors.textPrimary)
-                }
-                Text("Tap Passages to Keep", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
-                TextButton(onClick = onRetake) {
-                    Text("Retake", color = colors.accentCommonplace, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            HorizontalDivider(color = colors.border)
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(blocks, key = { it.id }) { block ->
-                    val selected = selectedIds.contains(block.id)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) colors.accentCommonplace.copy(alpha = 0.13f) else colors.bgSurface,
-                        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) colors.accentCommonplace else colors.border),
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            selectedIds = if (selected) selectedIds - block.id else selectedIds + block.id
-                        }
-                    ) {
-                        Text(
-                            text = if (preserveLineBreaks) block.linePreservedText else block.proseText,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                }
-            }
-
-            Surface(color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Preserve Line Breaks (Poems)", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                        LocusSwitch(
-                            checked = preserveLineBreaks,
-                            onCheckedChange = { preserveLineBreaks = it },
-                            accent = colors.accentCommonplace
-                        )
-                    }
-                    Button(
-                        enabled = selectedIds.isNotEmpty(),
-                        onClick = {
-                            val chosen = blocks.filter { selectedIds.contains(it.id) }
-                            val joined = chosen.joinToString("\n\n") {
-                                if (preserveLineBreaks) it.linePreservedText else it.proseText
-                            }
-                            onExtract(joined, preserveLineBreaks)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Extract ${selectedIds.size} Block(s) to Editor")
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun CommonplaceFeed(
     entries: List<CommonplaceEntryWithTags>,
     selectedCatId: Long?,
+    onOpenTrash: () -> Unit,
     onOpenEntry: (CommonplaceEntryWithTags) -> Unit
 ) {
     val colors = LocalLocusColors.current
     val scale = LocalFontScale.current
-    val filtered = remember(entries, selectedCatId) {
-        entries.filter { item -> selectedCatId == null || item.tags.any { it.id == selectedCatId } }
+    val activeEntries = remember(entries) { entries.filter { it.entry.deletedAt == null } }
+    val trashedCount = remember(entries) { entries.count { it.entry.deletedAt != null } }
+    val filtered = remember(activeEntries, selectedCatId) {
+        activeEntries.filter { item -> selectedCatId == null || item.tags.any { it.id == selectedCatId } }
     }
 
     LazyColumn(
@@ -1962,6 +1893,23 @@ private fun CommonplaceFeed(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (trashedCount > 0) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Trash ($trashedCount)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textMuted,
+                        modifier = Modifier.clickable(onClick = onOpenTrash)
+                    )
+                }
+            }
+        }
         if (filtered.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
@@ -1977,16 +1925,13 @@ private fun CommonplaceFeed(
                     modifier = Modifier.fillMaxWidth().clickable { onOpenEntry(item) }
                 ) {
                     Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                        Box(modifier = Modifier.width(3.5.dp).fillMaxHeight().background(colors.accentCommonplace))
-                        Column(
-                            modifier = Modifier.weight(1f).padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        Box(modifier = Modifier.width(4.dp).fillMaxHeight().background(colors.accentCommonplace))
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 text = item.entry.text,
                                 fontFamily = FontFamily.Serif,
                                 fontSize = (16 * scale).sp,
-                                lineHeight = (25 * scale).sp,
+                                lineHeight = (24 * scale).sp,
                                 color = colors.textPrimary,
                                 maxLines = 5,
                                 overflow = TextOverflow.Ellipsis
@@ -2037,7 +1982,10 @@ private fun CommonplaceReaderScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
-                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bgSurface)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -2046,26 +1994,29 @@ private fun CommonplaceReaderScreen(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onCycleFont) {
-                        Text("Aa", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
+                        Text("Aa", fontWeight = FontWeight.Bold, color = colors.textPrimary)
                     }
                     IconButton(onClick = onEdit) {
                         Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = colors.textSecondary)
                     }
                     IconButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = colors.danger)
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Move to Trash", tint = colors.danger)
                     }
                 }
             }
             HorizontalDivider(color = colors.border)
 
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Text(
                     text = item.entry.text,
                     fontFamily = FontFamily.Serif,
-                    fontSize = (19 * scale).sp,
+                    fontSize = (19.5 * scale).sp,
                     lineHeight = (30 * scale).sp,
                     color = colors.textPrimary
                 )
@@ -2079,15 +2030,22 @@ private fun CommonplaceReaderScreen(
                     fontSize = (15 * scale).sp,
                     color = colors.textSecondary
                 )
+
                 if (item.tags.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item.tags.forEach { tag ->
                             Surface(shape = CircleShape, color = colors.bgSurfaceAlt) {
-                                Text(tag.name, fontSize = 12.sp, color = colors.textSecondary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                Text(
+                                    tag.name,
+                                    fontSize = 12.sp,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }
                 }
+
                 if (item.entry.marginalia.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -2096,7 +2054,13 @@ private fun CommonplaceReaderScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("WHY THIS MATTERED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.accentCommonplace)
+                            Text(
+                                "WHY THIS MATTERED",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = colors.accentCommonplace
+                            )
                             Text(
                                 item.entry.marginalia,
                                 fontSize = (14 * scale).sp,
@@ -2111,7 +2075,7 @@ private fun CommonplaceReaderScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun CommonplaceEditorSheet(
     existing: CommonplaceEntryWithTags?,
@@ -2199,9 +2163,9 @@ private fun CommonplaceEditorSheet(
                 shape = RoundedCornerShape(12.dp)
             )
             Text("Themes (multi-select)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 categories.forEach { cat ->
                     val sel = selectedTagIds.contains(cat.id)
@@ -2239,8 +2203,141 @@ private fun CommonplaceEditorSheet(
     }
 }
 
+@Composable
+private fun OcrSelectionScreen(
+    blocks: List<OcrBlock>,
+    onCancel: () -> Unit,
+    onRetake: () -> Unit,
+    onExtract: (String, Boolean) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var selectedIds by remember(blocks) { mutableStateOf(blocks.firstOrNull()?.let { setOf(it.id) } ?: emptySet()) }
+    var preserveLineBreaks by remember { mutableStateOf(false) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = colors.textPrimary)
+                }
+                Text("Tap Passages to Extract", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
+                TextButton(onClick = onRetake) {
+                    Text("Retake", color = colors.accentCommonplace)
+                }
+            }
+            HorizontalDivider(color = colors.border)
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(blocks, key = { it.id }) { block ->
+                    val sel = selectedIds.contains(block.id)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (sel) colors.accentCommonplace.copy(alpha = 0.14f) else colors.bgSurface,
+                        border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) colors.accentCommonplace else colors.border),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            selectedIds = if (sel) selectedIds - block.id else selectedIds + block.id
+                        }
+                    ) {
+                        Text(
+                            text = if (preserveLineBreaks) block.linePreservedText else block.proseText,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 15.sp,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Preserve Line Breaks (Poems)", fontSize = 13.5.sp, color = colors.textPrimary)
+                        LocusSwitch(
+                            checked = preserveLineBreaks,
+                            onCheckedChange = { preserveLineBreaks = it },
+                            accent = colors.accentCommonplace
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val chosen = blocks.filter { selectedIds.contains(it.id) }
+                            val joined = chosen.joinToString("\n\n") {
+                                if (preserveLineBreaks) it.linePreservedText else it.proseText
+                            }
+                            if (joined.isNotBlank()) onExtract(joined, preserveLineBreaks)
+                        },
+                        enabled = selectedIds.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Extract to Commonplace Editor")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareChooserDialog(
+    sharedText: String,
+    onDismiss: () -> Unit,
+    onSaveToIdeas: (String) -> Unit,
+    onSaveToCommonplace: (String) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        title = { Text("Save to Locus", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    sharedText.take(180) + if (sharedText.length > 180) "…" else "",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 14.sp,
+                    color = colors.textSecondary
+                )
+                Button(
+                    onClick = { onSaveToCommonplace(sharedText) },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save to Commonplace")
+                }
+                OutlinedButton(
+                    onClick = { onSaveToIdeas(sharedText) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save to Ideas", color = colors.accentIdeas)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textMuted) }
+        }
+    )
+}
+
 /* ============================================================================
-   GLOBAL SEARCH & SETTINGS / CATEGORY MANAGER
+   GLOBAL SEARCH, SETTINGS & TRASH
    ============================================================================ */
 
 @Composable
@@ -2258,13 +2355,16 @@ private fun GlobalSearchScreen(
     val q = query.trim().lowercase()
 
     val matchedTasks = remember(tasks, q) {
-        if (q.isEmpty()) emptyList() else tasks.filter { it.title.lowercase().contains(q) || it.notes.lowercase().contains(q) }
+        if (q.isEmpty()) emptyList()
+        else tasks.filter { it.title.lowercase().contains(q) || it.notes.lowercase().contains(q) }
     }
     val matchedIdeas = remember(ideas, q) {
-        if (q.isEmpty()) emptyList() else ideas.filter { it.text.lowercase().contains(q) }
+        if (q.isEmpty()) emptyList()
+        else ideas.filter { it.text.lowercase().contains(q) }
     }
     val matchedCp = remember(commonplace, q) {
-        if (q.isEmpty()) emptyList() else commonplace.filter {
+        if (q.isEmpty()) emptyList()
+        else commonplace.filter {
             it.entry.text.lowercase().contains(q) ||
                 it.entry.author.lowercase().contains(q) ||
                 it.entry.source.lowercase().contains(q) ||
@@ -2275,11 +2375,14 @@ private fun GlobalSearchScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
-                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bgSurface)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close", tint = colors.textPrimary)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
                 }
                 OutlinedTextField(
                     value = query,
@@ -2355,11 +2458,13 @@ private fun SettingsScreen(
     userPrefs: UserPrefs,
     allCategories: List<CategoryEntity>,
     initialModule: AppModule,
+    trashedCount: Int,
     whisperReady: Boolean,
     whisperProgress: Float?,
     whisperStatus: String,
     onDownloadWhisper: () -> Unit,
     onDeleteWhisper: () -> Unit,
+    onOpenTrash: () -> Unit,
     onPickBackupFolder: (Uri?) -> Unit,
     onToggleWeeklyBackup: (Boolean) -> Unit,
     onBackupNow: () -> Unit,
@@ -2578,22 +2683,34 @@ private fun SettingsScreen(
                         ) {
                             Text("Restore from locus-backup.json")
                         }
+
+                        HorizontalDivider(color = colors.border)
+
+                        OutlinedButton(
+                            onClick = onOpenTrash,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (trashedCount > 0) "Trash ($trashedCount deleted items)" else "Trash (Empty)")
+                        }
                     }
                 }
 
-                // Customizable Categories Card
+                // Category Manager Card
                 Surface(shape = RoundedCornerShape(16.dp), color = colors.bgSurface, border = BorderStroke(1.dp, colors.border)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Customizable Categories", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             AppModule.entries.forEach { mod ->
-                                val selected = selectedMod == mod
+                                val sel = selectedMod == mod
                                 val modAccent = colors.accentFor(mod)
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) modAccent.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
-                                    border = BorderStroke(1.dp, if (selected) modAccent else colors.border),
+                                    color = if (sel) modAccent.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                    border = BorderStroke(1.dp, if (sel) modAccent else colors.border),
                                     modifier = Modifier.weight(1f).clickable { selectedMod = mod }
                                 ) {
                                     Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -2601,11 +2718,11 @@ private fun SettingsScreen(
                                             when (mod) {
                                                 AppModule.TASKS -> "Tasks"
                                                 AppModule.IDEAS -> "Ideas"
-                                                AppModule.COMMONPLACE -> "Commonplace"
+                                                AppModule.COMMONPLACE -> "Common."
                                             },
                                             fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) modAccent else colors.textSecondary
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) modAccent else colors.textSecondary
                                         )
                                     }
                                 }
@@ -2618,100 +2735,88 @@ private fun SettingsScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(colors.bgSurfaceAlt)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(modifier = Modifier.size(11.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
-                                Text(
-                                    cat.name,
-                                    modifier = Modifier.weight(1f),
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = colors.textPrimary
-                                )
+                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
+                                Text(cat.name, modifier = Modifier.weight(1f), fontSize = 14.sp, color = colors.textPrimary)
                                 if (selectedMod == AppModule.TASKS) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (cat.shoppingMode) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurface,
-                                        modifier = Modifier.clickable { onUpdateCategory(cat.copy(shoppingMode = !cat.shoppingMode)) }
-                                    ) {
-                                        Text(
-                                            if (cat.shoppingMode) "Shopping" else "Standard",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (cat.shoppingMode) colors.accentTasks else colors.textMuted,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = if (cat.shoppingMode) "Shopping" else "Standard",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (cat.shoppingMode) colors.accentTasks else colors.textMuted,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (cat.shoppingMode) colors.accentTasks.copy(alpha = 0.14f) else colors.bgSurface)
+                                            .clickable { onUpdateCategory(cat.copy(shoppingMode = !cat.shoppingMode)) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                if (idx > 0) {
+                                    Icon(
+                                        Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = "Move Up",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp).clickable { onMoveCategory(cat, -1) }
+                                    )
+                                }
+                                if (idx < modCats.lastIndex) {
+                                    Icon(
+                                        Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Move Down",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp).clickable { onMoveCategory(cat, 1) }
+                                    )
                                 }
                                 if (modCats.size > 1) {
-                                    IconButton(
-                                        enabled = idx > 0,
-                                        onClick = { onMoveCategory(cat, -1) },
-                                        modifier = Modifier.size(26.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.KeyboardArrowUp,
-                                            contentDescription = "Move Up",
-                                            tint = if (idx > 0) colors.textSecondary else colors.border,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        enabled = idx < modCats.lastIndex,
-                                        onClick = { onMoveCategory(cat, 1) },
-                                        modifier = Modifier.size(26.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = "Move Down",
-                                            tint = if (idx < modCats.lastIndex) colors.textSecondary else colors.border,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeleteCategory(cat) }, modifier = Modifier.size(26.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Delete", tint = colors.danger, modifier = Modifier.size(16.dp))
-                                    }
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Delete Category",
+                                        tint = colors.danger,
+                                        modifier = Modifier.size(18.dp).clickable { onDeleteCategory(cat) }
+                                    )
                                 }
                             }
                         }
 
                         HorizontalDivider(color = colors.border)
-                        Text("Add New Category", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+
                         OutlinedTextField(
                             value = newCatName,
                             onValueChange = { newCatName = it },
-                            placeholder = { Text("Category name…") },
+                            placeholder = { Text("New category name…") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CuratedPalette.forEach { (_, hex) ->
-                                val selected = newCatColor == hex
+                                val picked = newCatColor == hex
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
                                         .clip(CircleShape)
                                         .background(parseHexColor(hex))
                                         .border(
-                                            width = if (selected) 2.5.dp else 0.dp,
-                                            color = if (selected) colors.textPrimary else Color.Transparent,
+                                            width = if (picked) 2.5.dp else 0.dp,
+                                            color = if (picked) colors.textPrimary else Color.Transparent,
                                             shape = CircleShape
                                         )
                                         .clickable { newCatColor = hex }
                                 )
                             }
                         }
+
                         if (selectedMod == AppModule.TASKS) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Shopping List Mode", fontSize = 13.sp, color = colors.textPrimary)
+                                Text("Shopping List Mode", fontSize = 13.5.sp, color = colors.textPrimary)
                                 LocusSwitch(
                                     checked = newCatShopping,
                                     onCheckedChange = { newCatShopping = it },
@@ -2719,6 +2824,7 @@ private fun SettingsScreen(
                                 )
                             }
                         }
+
                         Button(
                             onClick = {
                                 if (newCatName.isNotBlank()) {
@@ -2732,6 +2838,187 @@ private fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Add Category")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashScreen(
+    trashedIdeas: List<IdeaEntity>,
+    trashedCommonplace: List<CommonplaceEntryWithTags>,
+    onBack: () -> Unit,
+    onRestoreIdea: (IdeaEntity) -> Unit,
+    onDeleteIdeaForever: (IdeaEntity) -> Unit,
+    onRestoreCommonplace: (CommonplaceEntryEntity) -> Unit,
+    onDeleteCommonplaceForever: (CommonplaceEntryEntity) -> Unit,
+    onEmptyTrash: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val isEmpty = trashedIdeas.isEmpty() && trashedCommonplace.isEmpty()
+    var confirmEmpty by remember { mutableStateOf(false) }
+
+    if (confirmEmpty) {
+        AlertDialog(
+            onDismissRequest = { confirmEmpty = false },
+            containerColor = colors.bgSurface,
+            title = { Text("Empty Trash?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This will permanently delete all trashed ideas, voice recordings, and commonplace passages.",
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmEmpty = false
+                    onEmptyTrash()
+                }) {
+                    Text("Empty Trash", color = colors.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEmpty = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgApp) {
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.bgSurface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                    }
+                    Text("Trash", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = colors.textPrimary)
+                }
+                if (!isEmpty) {
+                    TextButton(onClick = { confirmEmpty = true }) {
+                        Text("Empty", color = colors.danger, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.border)
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (isEmpty) {
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                            Text("Trash is empty.", color = colors.textMuted, fontSize = 14.sp)
+                        }
+                    }
+                } else {
+                    if (trashedIdeas.isNotEmpty()) {
+                        item {
+                            Text(
+                                "IDEAS (${trashedIdeas.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textMuted
+                            )
+                        }
+                        items(trashedIdeas, key = { "trash_idea_${it.id}" }) { idea ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.bgSurface,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = idea.text,
+                                        color = colors.textPrimary,
+                                        fontSize = 14.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { onRestoreIdea(idea) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Restore", fontSize = 12.5.sp, color = colors.accentIdeas)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onDeleteIdeaForever(idea) },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Delete Forever", fontSize = 12.5.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (trashedCommonplace.isNotEmpty()) {
+                        item {
+                            Text(
+                                "COMMONPLACE (${trashedCommonplace.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(top = if (trashedIdeas.isNotEmpty()) 6.dp else 0.dp)
+                            )
+                        }
+                        items(trashedCommonplace, key = { "trash_cp_${it.entry.id}" }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.bgSurface,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = item.entry.text,
+                                        fontFamily = FontFamily.Serif,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "— ${item.entry.author}",
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        color = colors.textSecondary,
+                                        fontSize = 12.5.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { onRestoreCommonplace(item.entry) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Restore", fontSize = 12.5.sp, color = colors.accentCommonplace)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onDeleteCommonplaceForever(item.entry) },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Delete Forever", fontSize = 12.5.sp)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

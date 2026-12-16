@@ -70,6 +70,7 @@ object BackupManager {
                 put("transcriptionStatus", i.transcriptionStatus.name)
                 put("archived", i.archived)
                 put("createdAt", i.createdAt)
+                if (i.deletedAt != null) put("deletedAt", i.deletedAt)
             })
         }
         root.put("ideas", ideaArr)
@@ -85,6 +86,7 @@ object BackupManager {
                 put("source", item.entry.source)
                 put("marginalia", item.entry.marginalia)
                 put("createdAt", item.entry.createdAt)
+                if (item.entry.deletedAt != null) put("deletedAt", item.entry.deletedAt)
                 put("tagIds", tagIds)
             })
         }
@@ -115,7 +117,7 @@ object BackupManager {
             }
             appendLine()
             appendLine("## Ideas")
-            ideas.filter { !it.archived }.forEach { i ->
+            ideas.filter { !it.archived && it.deletedAt == null }.forEach { i ->
                 val catName = i.categoryId?.let { categories[it]?.name } ?: "Inbox"
                 val ts = DateTimeFormatter.ofPattern("MMM d, yyyy").withZone(ZoneId.systemDefault())
                     .format(Instant.ofEpochMilli(i.createdAt))
@@ -123,7 +125,7 @@ object BackupManager {
             }
             appendLine()
             appendLine("## Commonplace Book")
-            commonplace.forEach { item ->
+            commonplace.filter { it.entry.deletedAt == null }.forEach { item ->
                 item.entry.text.lines().forEach { line -> appendLine("> $line") }
                 val src = if (item.entry.source.isNotBlank()) ", ${item.entry.source}" else ""
                 appendLine("> — *${item.entry.author}$src*")
@@ -228,7 +230,8 @@ object BackupManager {
                             TranscriptionStatus.valueOf(obj.optString("transcriptionStatus", "NONE"))
                         }.getOrDefault(TranscriptionStatus.NONE),
                         archived = obj.optBoolean("archived", false),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        deletedAt = if (obj.has("deletedAt") && !obj.isNull("deletedAt")) obj.getLong("deletedAt") else null
                     )
                 )
                 restoredCount++
@@ -249,7 +252,8 @@ object BackupManager {
                         author = obj.optString("author", "Unknown"),
                         source = obj.optString("source", ""),
                         marginalia = obj.optString("marginalia", ""),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        deletedAt = if (obj.has("deletedAt") && !obj.isNull("deletedAt")) obj.getLong("deletedAt") else null
                     ),
                     mappedTags
                 )

@@ -20,9 +20,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
+enum class UndoAction { NONE, TASK, IDEA_TRASH, COMMONPLACE_TRASH }
+
 data class ToastEvent(
     val message: String,
-    val canUndoTask: Boolean = false,
+    val undoAction: UndoAction = UndoAction.NONE,
     val id: Long = System.nanoTime()
 )
 
@@ -62,14 +64,16 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     val toastEvent: StateFlow<ToastEvent?> = _toastEvent.asStateFlow()
 
     private var lastToggledTaskSnapshot: TaskEntity? = null
+    private var lastTrashedIdeaSnapshot: IdeaEntity? = null
+    private var lastTrashedCommonplaceSnapshot: CommonplaceEntryEntity? = null
     private var mediaPlayer: MediaPlayer? = null
 
     fun clearToast() {
         _toastEvent.value = null
     }
 
-    private fun showToast(msg: String, canUndoTask: Boolean = false) {
-        _toastEvent.value = ToastEvent(message = msg, canUndoTask = canUndoTask)
+    private fun showToast(msg: String, undoAction: UndoAction = UndoAction.NONE) {
+        _toastEvent.value = ToastEvent(message = msg, undoAction = undoAction)
     }
 
     private fun refreshWidgets() {
@@ -155,22 +159,45 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 "Task completed"
             }
-            showToast(msg, canUndoTask = true)
+            showToast(msg, undoAction = UndoAction.TASK)
         } else {
             showToast("Task restored")
         }
     }
 
-    fun undoLastTaskToggle() = viewModelScope.launch {
-        val prev = lastToggledTaskSnapshot ?: return@launch
-        lastToggledTaskSnapshot = null
-        db.taskDao().upsert(prev)
-        refreshWidgets()
-        showToast("Task restored")
+    fun performUndo(action: UndoAction) = viewModelScope.launch {
+        when (action) {
+            UndoAction.TASK -> {
+                val prev = lastToggledTaskSnapshot ?: return@launch
+                lastToggledTaskSnapshot = null
+                db.taskDao().upsert(prev)
+                refreshWidgets()
+                showToast("Task restored")
+            }
+            UndoAction.IDEA_TRASH -> {
+                val prev = lastTrashedIdeaSnapshot ?: return@launch
+                lastTrashedIdeaSnapshot = null
+                db.ideaDao().upsert(prev.copy(deletedAt = null))
+                showToast("Idea restored")
+            }
+            UndoAction.COMMONPLACE_TRASH -> {
+                val prev = lastTrashedCommonplaceSnapshot ?: return@launch
+                lastTrashedCommonplaceSnapshot = null
+                db.commonplaceDao().upsertEntry(prev.copy(deletedAt = null))
+                refreshWidgets()
+                showToast("Passage restored")
+            }
+            UndoAction.NONE -> Unit
+        }
     }
 
-    fun clearUndoTask() {
-        lastToggledTaskSnapshot = null
+    fun clearPendingUndo(action: UndoAction) {
+        when (action) {
+            UndoAction.TASK -> lastToggledTaskSnapshot = null
+            UndoAction.IDEA_TRASH -> lastTrashedIdeaSnapshot = null
+            UndoAction.COMMONPLACE_TRASH -> lastTrashedCommonplaceSnapshot = null
+            UndoAction.NONE -> Unit
+        }
     }
 
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
@@ -195,10 +222,23 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
         db.ideaDao().upsert(idea.copy(text = idea.text.trim()))
     }
 
-    fun deleteIdea(idea: IdeaEntity) = viewModelScope.launch {
+    fun trashIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (_playingIdeaId.value == idea.id) stopAudio()
+        lastTrashedIdeaSnapshot = idea
+        db.ideaDao().upsert(idea.copy(deletedAt = System.currentTimeMillis()))
+        showToast("Idea moved to Trash", undoAction = UndoAction.IDEA_TRASH)
+    }
+
+    fun restoreIdeaFromTrash(idea: IdeaEntity) = viewModelScope.launch {
+        db.ideaDao().upsert(idea.copy(deletedAt = null))
+        showToast("Idea restored")
+    }
+
+    fun permanentlyDeleteIdea(idea: IdeaEntity) = viewModelScope.launch {
         if (_playingIdeaId.value == idea.id) stopAudio()
         idea.audioFilePath?.let { File(appContext.filesDir, it).delete() }
         db.ideaDao().delete(idea)
+        showToast("Idea permanently deleted")
     }
 
     fun toggleArchiveIdea(idea: IdeaEntity) = viewModelScope.launch {
@@ -354,9 +394,36 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
         refreshWidgets()
     }
 
-    fun deleteCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
+    fun trashCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
+        lastTrashedCommonplaceSnapshot = entry
+        db.commonplaceDao().upsertEntry(entry.copy(deletedAt = System.currentTimeMillis()))
+        refreshWidgets()
+        showToast("Passage moved to Trash", undoAction = UndoAction.COMMONPLACE_TRASH)
+    }
+
+    fun restoreCommonplaceFromTrash(entry: CommonplaceEntryEntity) = viewModelScope.launch {
+        db.commonplaceDao().upsertEntry(entry.copy(deletedAt = null))
+        refreshWidgets()
+        showToast("Passage restored")
+    }
+
+    fun permanentlyDeleteCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
         db.commonplaceDao().deleteEntry(entry)
         refreshWidgets()
+        showToast("Passage permanently deleted")
+    }
+
+    fun emptyTrash() = viewModelScope.launch {
+        val trashedIdeas = ideas.value.filter { it.deletedAt != null }
+        trashedIdeas.forEach { idea ->
+            if (_playingIdeaId.value == idea.id) stopAudio()
+            idea.audioFilePath?.let { File(appContext.filesDir, it).delete() }
+            db.ideaDao().delete(idea)
+        }
+        val trashedCp = commonplace.value.filter { it.entry.deletedAt != null }
+        trashedCp.forEach { db.commonplaceDao().deleteEntry(it.entry) }
+        refreshWidgets()
+        showToast("Trash emptied")
     }
 
     // ---- Backups & Restore ----

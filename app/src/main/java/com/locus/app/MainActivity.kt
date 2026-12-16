@@ -59,34 +59,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ACTION_OPEN_VOICE_RECORDER -> {
-                incomingWidgetAction = WidgetLaunchAction(
-                    type = "VOICE",
-                    nonce = System.nanoTime()
-                )
+                incomingWidgetAction = WidgetLaunchAction("VOICE", nonce = System.nanoTime())
             }
             ACTION_OPEN_TASKS -> {
                 val catId = intent.getLongExtra(EXTRA_CATEGORY_ID, -1L)
-                incomingWidgetAction = WidgetLaunchAction(
-                    type = "TASKS",
-                    categoryId = catId,
-                    nonce = System.nanoTime()
-                )
+                incomingWidgetAction = WidgetLaunchAction("TASKS", categoryId = catId, nonce = System.nanoTime())
             }
             ACTION_OPEN_NEW_TASK -> {
                 val catId = intent.getLongExtra(EXTRA_CATEGORY_ID, -1L)
-                incomingWidgetAction = WidgetLaunchAction(
-                    type = "NEW_TASK",
-                    categoryId = catId,
-                    nonce = System.nanoTime()
-                )
+                incomingWidgetAction = WidgetLaunchAction("NEW_TASK", categoryId = catId, nonce = System.nanoTime())
             }
             ACTION_OPEN_COMMONPLACE -> {
                 val cpId = intent.getLongExtra(EXTRA_COMMONPLACE_ID, -1L)
-                incomingWidgetAction = WidgetLaunchAction(
-                    type = "COMMONPLACE",
-                    commonplaceId = cpId,
-                    nonce = System.nanoTime()
-                )
+                incomingWidgetAction = WidgetLaunchAction("COMMONPLACE", commonplaceId = cpId, nonce = System.nanoTime())
             }
         }
     }

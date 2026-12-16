@@ -110,7 +110,8 @@ data class IdeaEntity(
     val audioDurationSec: Int? = null,
     val transcriptionStatus: TranscriptionStatus = TranscriptionStatus.NONE,
     val archived: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
 )
 
 @Entity(tableName = "commonplace_entries")
@@ -121,7 +122,8 @@ data class CommonplaceEntryEntity(
     val author: String = "Unknown",
     val source: String = "",
     val marginalia: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
 )
 
 @Entity(
@@ -291,7 +293,7 @@ interface CommonplaceDao {
         CommonplaceEntryEntity::class,
         CommonplaceEntryTagCrossRef::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(LocusTypeConverters::class)
@@ -312,6 +314,13 @@ abstract class LocusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ideas ADD COLUMN deletedAt INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE commonplace_entries ADD COLUMN deletedAt INTEGER DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): LocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -319,7 +328,7 @@ abstract class LocusDatabase : RoomDatabase() {
                     LocusDatabase::class.java,
                     "locus.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }
