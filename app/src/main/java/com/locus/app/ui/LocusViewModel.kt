@@ -90,7 +90,10 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Preferences ---
-    fun setDarkMode(enabled: Boolean) = viewModelScope.launch { prefs.setDarkMode(enabled) }
+    fun setDarkMode(enabled: Boolean) = viewModelScope.launch {
+        prefs.setDarkMode(enabled)
+        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+    }
     fun setFontScale(option: FontScaleOption) = viewModelScope.launch { prefs.setFontScale(option) }
     fun cycleFontScale() = viewModelScope.launch { prefs.setFontScale(userPrefs.value.fontScale.next()) }
 
