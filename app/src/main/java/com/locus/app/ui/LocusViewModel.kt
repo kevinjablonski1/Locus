@@ -1,37 +1,29 @@
 package com.locus.app.ui
 
 import android.app.Application
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.locus.app.audio.WhisperEngine
+import com.locus.app.data.backup.BackupManager
 import com.locus.app.data.local.*
 import com.locus.app.data.preferences.FontScaleOption
 import com.locus.app.data.preferences.LocusPreferences
 import com.locus.app.data.preferences.UserPrefs
-import com.locus.app.media.VoiceMemoPlayer
-import com.locus.app.media.WhisperEngine
+import com.locus.app.widgets.refreshAllLocusWidgets
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
 class LocusViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val db = LocusDatabase.getInstance(application)
-    private val prefs = LocusPreferences(application)
-    private val backupManager = com.locus.app.data.backup.BackupManager(application)
-    private val player = VoiceMemoPlayer()
-    private val whisper = WhisperEngine(application)
-
-    val playingIdeaId: StateFlow<Long?> = player.playingIdeaId
-
-    private val _whisperModelReady = MutableStateFlow(whisper.isModelReady())
-    val whisperModelReady: StateFlow<Boolean> = _whisperModelReady.asStateFlow()
-
-    private val _whisperDownloadProgress = MutableStateFlow<Float?>(null)
-    val whisperDownloadProgress: StateFlow<Float?> = _whisperDownloadProgress.asStateFlow()
-
-    private val _whisperDownloadStatus = MutableStateFlow("")
-    val whisperDownloadStatus: StateFlow<String> = _whisperDownloadStatus.asStateFlow()
+    private val appContext = application.applicationContext
+    private val db = LocusDatabase.getInstance(appContext)
+    private val prefs = LocusPreferences(appContext)
 
     val userPrefs: StateFlow<UserPrefs> = prefs.userPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
@@ -45,305 +37,361 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     val ideas: StateFlow<List<IdeaEntity>> = db.ideaDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val commonplaceEntries: StateFlow<List<CommonplaceEntryWithTags>> = db.commonplaceDao().observeAllWithTags()
+    val commonplace: StateFlow<List<CommonplaceEntryWithTags>> = db.commonplaceDao().observeAllWithTags()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Audio Playback ---
-    fun toggleAudioPlayback(idea: IdeaEntity) {
-        val path = idea.audioFilePath ?: return
-        player.togglePlay(idea.id, path)
+    private val _playingIdeaId = MutableStateFlow<Long?>(null)
+    val playingIdeaId: StateFlow<Long?> = _playingIdeaId.asStateFlow()
+
+    private val _whisperReady = MutableStateFlow(WhisperEngine.isModelReady(appContext))
+    val whisperReady: StateFlow<Boolean> = _whisperReady.asStateFlow()
+
+    private val _whisperProgress = MutableStateFlow<Float?>(null)
+    val whisperProgress: StateFlow<Float?> = _whisperProgress.asStateFlow()
+
+    private val _whisperStatus = MutableStateFlow("")
+    val whisperStatus: StateFlow<String> = _whisperStatus.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private var mediaPlayer: MediaPlayer? = null
+
+    fun clearToast() {
+        _toastMessage.value = null
     }
 
-    fun rewindAudio10s() = player.rewind10s()
+    private fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
 
-    // --- On-Device Whisper Model Management ---
-    fun downloadWhisperModel() {
-        if (_whisperDownloadProgress.value != null) return
+    private fun refreshWidgets() {
         viewModelScope.launch {
-            _whisperDownloadProgress.value = 0f
-            _whisperDownloadStatus.value = "Starting download…"
-            try {
-                whisper.downloadModel { progress, label ->
-                    _whisperDownloadProgress.value = progress
-                    _whisperDownloadStatus.value = label
-                }
-                _whisperModelReady.value = whisper.isModelReady()
-                _whisperDownloadStatus.value = "Whisper small.en ready (100% offline)"
-            } catch (e: Exception) {
-                _whisperDownloadStatus.value = "Download failed: ${e.localizedMessage ?: "Check connection"}"
-            } finally {
-                _whisperDownloadProgress.value = null
-            }
+            runCatching { refreshAllLocusWidgets(appContext) }
         }
     }
 
-    fun deleteWhisperModel() {
-        whisper.deleteModel()
-        _whisperModelReady.value = false
-        _whisperDownloadStatus.value = "Model removed"
-    }
-
-    override fun onCleared() {
-        player.stop()
-        whisper.release()
-        super.onCleared()
-    }
-
-    // --- Preferences ---
+    // ---- Preferences ----
     fun setDarkMode(enabled: Boolean) = viewModelScope.launch {
         prefs.setDarkMode(enabled)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
-    }
-    fun setFontScale(option: FontScaleOption) = viewModelScope.launch { prefs.setFontScale(option) }
-    fun cycleFontScale() = viewModelScope.launch { prefs.setFontScale(userPrefs.value.fontScale.next()) }
-
-    fun setBackupFolder(uriString: String?) = viewModelScope.launch {
-        prefs.setBackupFolderUri(uriString)
-        backupManager.syncWeeklyAutoBackupSchedule(userPrefs.value.weeklyAutoBackup, uriString)
+        refreshWidgets()
     }
 
-    fun setWeeklyAutoBackup(enabled: Boolean) = viewModelScope.launch {
-        prefs.setWeeklyAutoBackup(enabled)
-        backupManager.syncWeeklyAutoBackupSchedule(enabled, userPrefs.value.backupFolderUri)
+    fun setFontScale(option: FontScaleOption) = viewModelScope.launch {
+        prefs.setFontScale(option)
     }
 
-    fun exportJsonToUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
-        try {
-            val json = backupManager.buildJsonBackup()
-            backupManager.writeStringToUri(uri, json)
-            prefs.setLastBackupEpochMs(System.currentTimeMillis())
-            onDone("Exported locus-backup.json")
-        } catch (e: Exception) {
-            onDone("Export failed: ${e.localizedMessage ?: "error"}")
-        }
+    fun cycleFontScale() = viewModelScope.launch {
+        val next = userPrefs.value.fontScale.next()
+        prefs.setFontScale(next)
+        showToast("Text size: ${next.fullLabel}")
     }
 
-    fun exportMarkdownToUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
-        try {
-            val md = backupManager.buildMarkdownExport()
-            backupManager.writeStringToUri(uri, md)
-            prefs.setLastBackupEpochMs(System.currentTimeMillis())
-            onDone("Exported locus-export.md")
-        } catch (e: Exception) {
-            onDone("Export failed: ${e.localizedMessage ?: "error"}")
-        }
-    }
-
-    fun restoreJsonFromUri(uri: android.net.Uri, onDone: (String) -> Unit) = viewModelScope.launch {
-        try {
-            val text = backupManager.readStringFromUri(uri)
-            val (tCount, iCount, cCount) = backupManager.restoreFromJson(text)
-            onDone("Restored $tCount tasks, $iCount ideas, $cCount passages")
-        } catch (e: Exception) {
-            onDone("Restore failed: ${e.localizedMessage ?: "invalid JSON"}")
-        }
-    }
-
-    fun runBackupNowToConfiguredFolder(onDone: (String) -> Unit) = viewModelScope.launch {
-        val uriStr = userPrefs.value.backupFolderUri
-        if (uriStr.isNullOrBlank()) {
-            onDone("Choose a backup folder first")
-            return@launch
-        }
-        try {
-            val ok = backupManager.runFolderBackupNow(android.net.Uri.parse(uriStr))
-            onDone(if (ok) "Saved JSON & Markdown backup" else "Folder not writable")
-        } catch (e: Exception) {
-            onDone("Backup failed: ${e.localizedMessage ?: "error"}")
-        }
-    }
-
-    // --- Categories ---
+    // ---- Categories ----
     fun addCategory(module: AppModule, name: String, colorHex: String, shoppingMode: Boolean) = viewModelScope.launch {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return@launch
-        val count = allCategories.value.count { it.module == module }
+        val existing = allCategories.value.filter { it.module == module }
+        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
         db.categoryDao().insert(
             CategoryEntity(
                 module = module,
-                name = trimmed,
+                name = name.trim(),
                 colorHex = colorHex,
                 shoppingMode = if (module == AppModule.TASKS) shoppingMode else false,
-                sortOrder = count
+                sortOrder = nextOrder
             )
         )
+        refreshWidgets()
+        showToast("Added \"${name.trim()}\"")
     }
 
-    fun updateCategory(category: CategoryEntity) = viewModelScope.launch {
-        db.categoryDao().update(category)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+    fun updateCategory(cat: CategoryEntity) = viewModelScope.launch {
+        db.categoryDao().update(cat)
+        refreshWidgets()
     }
 
-    fun moveCategory(category: CategoryEntity, direction: Int) = viewModelScope.launch {
-        val list = allCategories.value
-            .filter { it.module == category.module }
-            .toMutableList()
-        val idx = list.indexOfFirst { it.id == category.id }
-        val targetIdx = idx + direction
+    fun moveCategory(cat: CategoryEntity, delta: Int) = viewModelScope.launch {
+        val list = allCategories.value.filter { it.module == cat.module }.toMutableList()
+        val idx = list.indexOfFirst { it.id == cat.id }
+        val targetIdx = idx + delta
         if (idx == -1 || targetIdx !in list.indices) return@launch
         val moved = list.removeAt(idx)
         list.add(targetIdx, moved)
-        list.forEachIndexed { index, item ->
-            db.categoryDao().update(item.copy(sortOrder = index))
+        list.forEachIndexed { order, item ->
+            db.categoryDao().update(item.copy(sortOrder = order))
         }
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
     }
 
-    fun deleteCategory(category: CategoryEntity) = viewModelScope.launch {
-        val sameModuleCount = allCategories.value.count { it.module == category.module }
-        if (sameModuleCount > 1) {
-            db.categoryDao().delete(category)
-            com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
-        }
+    fun deleteCategory(cat: CategoryEntity) = viewModelScope.launch {
+        db.categoryDao().delete(cat)
+        refreshWidgets()
     }
 
-    // --- Tasks ---
+    // ---- Tasks ----
     fun saveTask(task: TaskEntity) = viewModelScope.launch {
-        if (task.title.isBlank()) return@launch
         db.taskDao().upsert(task.copy(title = task.title.trim(), notes = task.notes.trim()))
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
     }
 
     fun toggleTask(task: TaskEntity) = viewModelScope.launch {
         db.taskDao().toggleTaskCompletion(task)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
     }
 
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
         db.taskDao().delete(task)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
     }
 
-    fun uncheckCompletedTasks(categoryId: Long?) = viewModelScope.launch {
+    fun uncheckCompleted(categoryId: Long?) = viewModelScope.launch {
         db.taskDao().uncheckCompleted(categoryId)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
+        showToast("Items unchecked for next trip")
     }
 
-    fun clearCompletedTasks(categoryId: Long?) = viewModelScope.launch {
+    fun clearCompleted(categoryId: Long?) = viewModelScope.launch {
         db.taskDao().clearCompleted(categoryId)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
+        showToast("Completed items cleared")
     }
 
-    // --- Ideas ---
+    // ---- Ideas & Voice Memos ----
     fun saveIdea(idea: IdeaEntity) = viewModelScope.launch {
-        if (idea.text.isBlank() && idea.audioFilePath.isNullOrBlank()) return@launch
         db.ideaDao().upsert(idea.copy(text = idea.text.trim()))
     }
 
-    fun saveVoiceIdea(filePath: String, durationSec: Int, categoryId: Long?, noteText: String = "") = viewModelScope.launch {
-        val manualNote = noteText.trim()
-        val canTranscribe = whisper.isModelReady()
-        val initialText = when {
-            manualNote.isNotEmpty() -> manualNote
-            canTranscribe -> "Transcribing voice memo…"
-            else -> "Voice memo (${durationSec}s) — download Whisper in Settings to transcribe offline"
-        }
-        val initialStatus = if (canTranscribe) TranscriptionStatus.PENDING else TranscriptionStatus.NONE
-
-        val insertedId = db.ideaDao().upsert(
-            IdeaEntity(
-                text = initialText,
-                categoryId = categoryId,
-                audioFilePath = filePath,
-                audioDurationSec = durationSec,
-                transcriptionStatus = initialStatus
-            )
-        )
-
-        if (canTranscribe) {
-            runWhisperForIdea(
-                idea = IdeaEntity(
-                    id = insertedId,
-                    text = initialText,
-                    categoryId = categoryId,
-                    audioFilePath = filePath,
-                    audioDurationSec = durationSec,
-                    transcriptionStatus = TranscriptionStatus.PENDING
-                ),
-                prefixNote = manualNote
-            )
-        }
-    }
-
-    fun transcribeExistingIdea(idea: IdeaEntity) = viewModelScope.launch {
-        if (idea.audioFilePath.isNullOrBlank() || !whisper.isModelReady()) return@launch
-        val pending = idea.copy(transcriptionStatus = TranscriptionStatus.PENDING)
-        db.ideaDao().upsert(pending)
-        runWhisperForIdea(pending, prefixNote = "")
-    }
-
-    private suspend fun runWhisperForIdea(idea: IdeaEntity, prefixNote: String) {
-        val path = idea.audioFilePath ?: return
-        try {
-            val transcript = whisper.transcribeWav(path)
-            val finalText = when {
-                transcript.isBlank() && prefixNote.isNotBlank() -> prefixNote
-                transcript.isBlank() -> "(No speech detected in recording)"
-                prefixNote.isNotBlank() -> "$prefixNote\n\n$transcript"
-                else -> transcript
-            }
-            db.ideaDao().upsert(
-                idea.copy(
-                    text = finalText,
-                    transcriptionStatus = TranscriptionStatus.DONE
-                )
-            )
-        } catch (e: Exception) {
-            db.ideaDao().upsert(
-                idea.copy(
-                    text = if (prefixNote.isNotBlank()) prefixNote else "Transcription failed: ${e.localizedMessage ?: "error"}",
-                    transcriptionStatus = TranscriptionStatus.FAILED
-                )
-            )
-        }
-    }
-
-    fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {
-        if (playingIdeaId.value == idea.id) player.stop()
-        idea.audioFilePath?.let { runCatching { File(it).delete() } }
-        db.ideaDao().upsert(idea.copy(audioFilePath = null, audioDurationSec = null))
+    fun deleteIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (_playingIdeaId.value == idea.id) stopAudio()
+        idea.audioFilePath?.let { File(appContext.filesDir, it).delete() }
+        db.ideaDao().delete(idea)
     }
 
     fun toggleArchiveIdea(idea: IdeaEntity) = viewModelScope.launch {
         db.ideaDao().upsert(idea.copy(archived = !idea.archived))
-    }
-
-    fun deleteIdea(idea: IdeaEntity) = viewModelScope.launch {
-        if (playingIdeaId.value == idea.id) player.stop()
-        idea.audioFilePath?.let { runCatching { File(it).delete() } }
-        db.ideaDao().delete(idea)
+        showToast(if (!idea.archived) "Idea archived" else "Idea restored")
     }
 
     fun promoteIdeaToTask(idea: IdeaEntity) = viewModelScope.launch {
-        val defaultTaskCat = allCategories.value.firstOrNull { it.module == AppModule.TASKS }?.id
-        val firstLine = idea.text.lines().firstOrNull()?.take(80)?.trim().orEmpty()
-        if (firstLine.isNotEmpty()) {
-            db.taskDao().upsert(
-                TaskEntity(
-                    title = firstLine,
-                    categoryId = defaultTaskCat,
-                    dueDateEpochDay = LocalDate.now().toEpochDay(),
-                    notes = idea.text
-                )
+        val firstTaskCat = allCategories.value.firstOrNull { it.module == AppModule.TASKS }?.id
+        val firstLine = idea.text.lines().firstOrNull()?.take(80)?.ifBlank { "New Task" } ?: "New Task"
+        db.taskDao().upsert(
+            TaskEntity(
+                title = firstLine,
+                categoryId = firstTaskCat,
+                dueDateEpochDay = LocalDate.now().toEpochDay(),
+                notes = idea.text
             )
+        )
+        refreshWidgets()
+        showToast("Promoted to Tasks")
+    }
+
+    fun saveVoiceIdea(relativePath: String, durationSec: Int, categoryId: Long?, quickNote: String) = viewModelScope.launch {
+        val ready = WhisperEngine.isModelReady(appContext)
+        val initialText = when {
+            quickNote.isNotBlank() -> quickNote.trim()
+            ready -> "Transcribing voice memo offline…"
+            else -> "Voice memo (${durationSec}s) — install Whisper in Settings to transcribe offline."
+        }
+        val status = if (ready) TranscriptionStatus.PENDING else TranscriptionStatus.NONE
+        val id = db.ideaDao().upsert(
+            IdeaEntity(
+                text = initialText,
+                categoryId = categoryId,
+                audioFilePath = relativePath,
+                audioDurationSec = durationSec,
+                transcriptionStatus = status
+            )
+        )
+        if (ready) {
+            transcribeIdeaById(id, relativePath, quickNote.trim())
+        } else {
+            showToast("Voice memo saved")
         }
     }
 
-    // --- Commonplace ---
+    fun transcribeIdea(idea: IdeaEntity) = viewModelScope.launch {
+        val path = idea.audioFilePath ?: return@launch
+        db.ideaDao().upsert(idea.copy(transcriptionStatus = TranscriptionStatus.PENDING))
+        transcribeIdeaById(idea.id, path, "")
+    }
+
+    private fun transcribeIdeaById(ideaId: Long, relativePath: String, prefixNote: String) = viewModelScope.launch {
+        val result = WhisperEngine.transcribeWav(appContext, relativePath)
+        val current = db.ideaDao().getAllSnapshot().find { it.id == ideaId } ?: return@launch
+        result.onSuccess { transcript ->
+            val combined = when {
+                transcript.isBlank() -> current.text
+                prefixNote.isNotBlank() -> "$prefixNote\n\n$transcript"
+                else -> transcript
+            }
+            db.ideaDao().upsert(current.copy(text = combined, transcriptionStatus = TranscriptionStatus.DONE))
+            showToast("Offline transcription complete")
+        }.onFailure { err ->
+            db.ideaDao().upsert(current.copy(transcriptionStatus = TranscriptionStatus.FAILED))
+            showToast("Transcription failed: ${err.message ?: "unknown error"}")
+        }
+    }
+
+    fun togglePlayIdeaAudio(idea: IdeaEntity) {
+        val path = idea.audioFilePath ?: return
+        if (_playingIdeaId.value == idea.id) {
+            stopAudio()
+            return
+        }
+        stopAudio()
+        val file = File(appContext.filesDir, path)
+        if (!file.exists()) {
+            showToast("Audio file not found")
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                setOnCompletionListener { stopAudio() }
+                start()
+            }
+            mediaPlayer = mp
+            _playingIdeaId.value = idea.id
+        }.onFailure {
+            showToast("Could not play audio")
+        }
+    }
+
+    fun rewindPlaying10s() {
+        mediaPlayer?.let { mp ->
+            runCatching { mp.seekTo((mp.currentPosition - 10_000).coerceAtLeast(0)) }
+        }
+    }
+
+    fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {
+        if (_playingIdeaId.value == idea.id) stopAudio()
+        idea.audioFilePath?.let { File(appContext.filesDir, it).delete() }
+        db.ideaDao().upsert(idea.copy(audioFilePath = null, audioDurationSec = null, transcriptionStatus = TranscriptionStatus.NONE))
+        showToast("Audio deleted, text kept")
+    }
+
+    private fun stopAudio() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        _playingIdeaId.value = null
+    }
+
+    // ---- Whisper Model ----
+    fun downloadWhisperModel() = viewModelScope.launch {
+        if (_whisperProgress.value != null) return@launch
+        _whisperProgress.value = 0.01f
+        val res = WhisperEngine.downloadModel(appContext) { prog, status ->
+            _whisperProgress.value = prog
+            _whisperStatus.value = status
+        }
+        _whisperProgress.value = null
+        _whisperReady.value = WhisperEngine.isModelReady(appContext)
+        res.onSuccess {
+            showToast("Whisper small.en installed")
+        }.onFailure { err ->
+            _whisperStatus.value = "Download failed: ${err.message}"
+            showToast("Whisper download failed")
+        }
+    }
+
+    fun deleteWhisperModel() = viewModelScope.launch {
+        withContext(Dispatchers.IO) { WhisperEngine.deleteModel(appContext) }
+        _whisperReady.value = false
+        _whisperStatus.value = ""
+        showToast("Whisper model removed")
+    }
+
+    // ---- Commonplace ----
     fun saveCommonplace(entry: CommonplaceEntryEntity, tagIds: List<Long>) = viewModelScope.launch {
-        if (entry.text.isBlank()) return@launch
-        val cleaned = entry.copy(
-            text = if (entry.isPoem) entry.text else entry.text.trim(),
-            author = entry.author.trim().ifEmpty { "Unknown" },
-            source = entry.source.trim(),
-            marginalia = entry.marginalia.trim()
+        db.commonplaceDao().saveEntryWithTags(
+            entry.copy(
+                author = entry.author.trim().ifBlank { "Unknown" },
+                source = entry.source.trim(),
+                marginalia = entry.marginalia.trim()
+            ),
+            tagIds
         )
-        db.commonplaceDao().saveEntryWithTags(cleaned, tagIds)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
     }
 
     fun deleteCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
         db.commonplaceDao().deleteEntry(entry)
-        com.locus.app.widgets.refreshAllLocusWidgets(getApplication())
+        refreshWidgets()
+    }
+
+    // ---- Backups & Restore ----
+    fun setBackupFolder(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        prefs.setBackupFolderUri(uri.toString())
+        showToast("Auto-backup folder saved")
+    }
+
+    fun setWeeklyAutoBackup(enabled: Boolean) = viewModelScope.launch {
+        prefs.setWeeklyAutoBackup(enabled)
+        BackupManager.syncWeeklySchedule(appContext, enabled)
+        showToast(if (enabled) "Weekly auto-backup enabled" else "Weekly auto-backup paused")
+    }
+
+    fun backupToFolderNow() = viewModelScope.launch {
+        val uriStr = userPrefs.value.backupFolderUri ?: return@launch
+        val ok = BackupManager.writeBackupToFolder(appContext, Uri.parse(uriStr), db)
+        if (ok) {
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            showToast("Backed up JSON & Markdown")
+        } else {
+            showToast("Backup failed — re-select folder")
+        }
+    }
+
+    fun exportJsonToUri(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        val json = BackupManager.buildJsonBackup(db)
+        withContext(Dispatchers.IO) {
+            appContext.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+        }
+        prefs.setLastBackupEpochMs(System.currentTimeMillis())
+        showToast("Exported locus-backup.json")
+    }
+
+    fun exportMarkdownToUri(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        val md = BackupManager.buildMarkdownExport(db)
+        withContext(Dispatchers.IO) {
+            appContext.contentResolver.openOutputStream(uri)?.use { it.write(md.toByteArray()) }
+        }
+        prefs.setLastBackupEpochMs(System.currentTimeMillis())
+        showToast("Exported locus-export.md")
+    }
+
+    fun restoreJsonFromUri(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        val res = runCatching {
+            val text = withContext(Dispatchers.IO) {
+                appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            }
+            BackupManager.restoreFromJson(db, text)
+        }
+        res.onSuccess { count ->
+            refreshWidgets()
+            showToast("Restored $count items")
+        }.onFailure {
+            showToast("Could not restore backup file")
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopAudio()
     }
 }

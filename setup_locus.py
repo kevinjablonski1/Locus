@@ -1538,6 +1538,2552 @@ private fun TasksWidgetContent(
                                 )
 
                                 if (dueInfo != null) {
+                                    Spacer(GlanceModifier.width(6.dp))
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(
+                                                ColorProvider(
+                                                    if (dueInfo.second) {
+                                                        (if (isDark) Color(0xFFE07060) else Color(0xFFB84A39)).copy(alpha = 0.16f)
+                                                    } else {
+                                                        if (isDark) Color(0xFF2E2C27) else Color(0xFFEFECE6)
+                                                    }
+                                                )
+                                            )
+                                            .cornerRadius(8.dp)
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = dueInfo.first,
+                                            style = TextStyle(
+                                                color = if (dueInfo.second) danger else textMuted,
+                                                fontSize = metaSp,
+                                                fontWeight = if (dueInfo.second) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(GlanceModifier.height(6.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+class LocusCommonplaceWidget : GlanceAppWidget() {
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val db = LocusDatabase.getInstance(context)
+        val prefs = LocusPreferences(context)
+
+        val initialEntries = withContext(Dispatchers.IO) { db.commonplaceDao().getAllWithTagsSnapshot() }
+        val initialIdx = withContext(Dispatchers.IO) { prefs.getWidgetCommonplaceIndex() }
+        val initialUserPrefs = withContext(Dispatchers.IO) { prefs.userPrefs.first() }
+
+        provideContent {
+            val entries by db.commonplaceDao().observeAllWithTags().collectAsState(initial = initialEntries)
+            val idx by prefs.widgetCommonplaceIndex.collectAsState(initial = initialIdx)
+            val userPrefs by prefs.userPrefs.collectAsState(initial = initialUserPrefs)
+
+            val dayShift = LocalDate.now().toEpochDay().toInt()
+            val entry = if (entries.isEmpty()) null else entries[Math.floorMod(idx + dayShift, entries.size)]
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_COMMONPLACE
+                putExtra(MainActivity.EXTRA_COMMONPLACE_ID, entry?.entry?.id ?: -1L)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+
+            CommonplaceWidgetContent(
+                entry = entry,
+                isDark = userPrefs.darkMode,
+                openIntent = openIntent
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommonplaceWidgetContent(
+    entry: CommonplaceEntryWithTags?,
+    isDark: Boolean,
+    openIntent: Intent
+) {
+    val bgOuter = ColorProvider(if (isDark) Color(0xFF1A1917) else Color(0xFFFAF9F6))
+    val accent = ColorProvider(if (isDark) Color(0xFFCF7B68) else Color(0xFFB55D4C))
+    val textMain = ColorProvider(if (isDark) Color(0xFFEAE7E1) else Color(0xFF1F1E1C))
+    val textMuted = ColorProvider(if (isDark) Color(0xFF9C9890) else Color(0xFF6B6863))
+    val bgSubtle = ColorProvider(if (isDark) Color(0xFF2E2C27) else Color(0xFFEFECE6))
+
+    Row(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(bgOuter)
+            .cornerRadius(24.dp)
+            .clickable(actionStartActivity(openIntent))
+    ) {
+        Box(
+            modifier = GlanceModifier
+                .width(5.dp)
+                .fillMaxHeight()
+                .background(accent)
+        ) {}
+
+        Column(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "COMMONPLACE",
+                    style = TextStyle(color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                )
+                Spacer(GlanceModifier.defaultWeight())
+                Box(
+                    modifier = GlanceModifier
+                        .size(28.dp)
+                        .background(bgSubtle)
+                        .cornerRadius(9.dp)
+                        .clickable(actionRunCallback<ShuffleWidgetCommonplaceCallback>()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "↻",
+                        style = TextStyle(color = textMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            Spacer(GlanceModifier.height(8.dp))
+
+            if (entry == null) {
+                Text(
+                    text = "Add a quote or poem in Locus to see it here.",
+                    style = TextStyle(color = textMuted, fontSize = 14.sp)
+                )
+            } else {
+                Text(
+                    text = entry.entry.text,
+                    maxLines = 4,
+                    style = TextStyle(color = textMain, fontSize = 14.5.sp)
+                )
+                Spacer(GlanceModifier.height(6.dp))
+                Text(
+                    text = buildString {
+                        append("— ${entry.entry.author}")
+                        if (entry.entry.source.isNotBlank()) append(", ${entry.entry.source}")
+                    },
+                    maxLines = 1,
+                    style = TextStyle(color = textMuted, fontSize = 12.sp, fontStyle = FontStyle.Italic)
+                )
+            }
+        }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/widgets/TaskWidgetConfigActivity.kt"] = r"""package com.locus.app.widgets
+
+import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.LocusDatabase
+import com.locus.app.data.preferences.LocusPreferences
+import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.data.preferences.WidgetTextSize
+import com.locus.app.data.preferences.WidgetThemeMode
+import com.locus.app.ui.theme.LocalLocusColors
+import com.locus.app.ui.theme.LocusTheme
+import com.locus.app.ui.theme.parseHexColor
+import kotlinx.coroutines.launch
+
+class TaskWidgetConfigActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val appWidgetId = intent?.extras?.getInt(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            setResult(
+                Activity.RESULT_CANCELED,
+                Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+            )
+        }
+
+        val db = LocusDatabase.getInstance(this)
+        val prefs = LocusPreferences(this)
+
+        setContent {
+            val userPrefs by prefs.userPrefs.collectAsStateWithLifecycle(initialValue = UserPrefs())
+            val taskCats by db.categoryDao().observeByModule(AppModule.TASKS).collectAsStateWithLifecycle(initialValue = emptyList())
+            val savedCatId by prefs.widgetTaskCategoryId.collectAsStateWithLifecycle(initialValue = null)
+            val savedTextSize by prefs.widgetTaskTextSize.collectAsStateWithLifecycle(initialValue = WidgetTextSize.MEDIUM)
+            val savedTheme by prefs.widgetTaskTheme.collectAsStateWithLifecycle(initialValue = WidgetThemeMode.MATCH_APP)
+
+            var selectedCatId by remember(savedCatId) { mutableStateOf(savedCatId) }
+            var selectedTextSize by remember(savedTextSize) { mutableStateOf(savedTextSize) }
+            var selectedTheme by remember(savedTheme) { mutableStateOf(savedTheme) }
+            val scope = rememberCoroutineScope()
+
+            LocusTheme(darkTheme = userPrefs.darkMode, fontScale = userPrefs.fontScale.multiplier) {
+                val colors = LocalLocusColors.current
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable { finish() }
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = false) {}
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .padding(20.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text(
+                                text = "Tasks Widget Settings",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+
+                            // Text Size
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Text Size", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                Text(selectedTextSize.fullLabel, fontSize = 12.sp, color = colors.textMuted)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                WidgetTextSize.entries.forEach { size ->
+                                    val sel = selectedTextSize == size
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                        modifier = Modifier.weight(1f).clickable { selectedTextSize = size }
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                size.shortLabel,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) colors.accentTasks else colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Live Preview
+                            val previewDark = when (selectedTheme) {
+                                WidgetThemeMode.DARK -> true
+                                WidgetThemeMode.LIGHT -> false
+                                WidgetThemeMode.MATCH_APP -> userPrefs.darkMode
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (previewDark) Color(0xFF252420) else Color(0xFFFFFFFF),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text("○", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.accentTasks)
+                                    Text(
+                                        text = "Pick up coffee beans",
+                                        fontSize = selectedTextSize.sp.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (previewDark) Color(0xFFEAE7E1) else Color(0xFF1F1E1C)
+                                    )
+                                }
+                            }
+
+                            // Theme Mode
+                            Text("Widget Theme", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                WidgetThemeMode.entries.forEach { mode ->
+                                    val sel = selectedTheme == mode
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                        modifier = Modifier.weight(1f).clickable { selectedTheme = mode }
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                mode.label,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) colors.accentTasks else colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Category
+                            Text("Category to Display", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val allSel = selectedCatId == null
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (allSel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                    border = BorderStroke(1.dp, if (allSel) colors.accentTasks else colors.border),
+                                    modifier = Modifier.clickable { selectedCatId = null }
+                                ) {
+                                    Text(
+                                        "All Tasks",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (allSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (allSel) colors.accentTasks else colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                taskCats.forEach { cat ->
+                                    val sel = selectedCatId == cat.id
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                        modifier = Modifier.clickable { selectedCatId = cat.id }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(parseHexColor(cat.colorHex))
+                                            )
+                                            Text(
+                                                cat.name,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) colors.accentTasks else colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { finish() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Cancel")
+                                }
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            prefs.setWidgetTaskCategoryId(selectedCatId)
+                                            prefs.setWidgetTaskTextSize(selectedTextSize)
+                                            prefs.setWidgetTaskTheme(selectedTheme)
+                                            refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                            if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                                                setResult(
+                                                    Activity.RESULT_OK,
+                                                    Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                                                )
+                                            }
+                                            finish()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1.3f)
+                                ) {
+                                    Text("Save")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+
+# ==============================================================================
+# 4B. BACKUPS (JSON + MARKDOWN + WEEKLY WORKMANAGER)
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/data/backup/BackupManager.kt"] = r"""package com.locus.app.data.backup
+
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
+import androidx.work.*
+import com.locus.app.data.local.*
+import com.locus.app.data.preferences.LocusPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
+
+object BackupManager {
+    private const val WORK_NAME = "locus_weekly_auto_backup"
+
+    suspend fun buildJsonBackup(db: LocusDatabase): String = withContext(Dispatchers.IO) {
+        val categories = db.categoryDao().getAllSnapshot()
+        val tasks = db.taskDao().getAllSnapshot()
+        val ideas = db.ideaDao().getAllSnapshot()
+        val commonplace = db.commonplaceDao().getAllWithTagsSnapshot()
+
+        val root = JSONObject()
+        root.put("app", "Locus")
+        root.put("schemaVersion", 2)
+        root.put("exportedAt", Instant.now().toString())
+
+        val catArr = JSONArray()
+        categories.forEach { c ->
+            catArr.put(JSONObject().apply {
+                put("id", c.id)
+                put("module", c.module.name)
+                put("name", c.name)
+                put("colorHex", c.colorHex)
+                put("shoppingMode", c.shoppingMode)
+                put("sortOrder", c.sortOrder)
+            })
+        }
+        root.put("categories", catArr)
+
+        val taskArr = JSONArray()
+        tasks.forEach { t ->
+            taskArr.put(JSONObject().apply {
+                put("title", t.title)
+                if (t.categoryId != null) put("categoryId", t.categoryId)
+                if (t.dueDateEpochDay != null) put("dueDateEpochDay", t.dueDateEpochDay)
+                put("recurrence", t.recurrence.name)
+                put("recurrenceInterval", t.recurrenceInterval)
+                put("completed", t.completed)
+                put("notes", t.notes)
+                put("createdAt", t.createdAt)
+            })
+        }
+        root.put("tasks", taskArr)
+
+        val ideaArr = JSONArray()
+        ideas.forEach { i ->
+            ideaArr.put(JSONObject().apply {
+                put("text", i.text)
+                if (i.categoryId != null) put("categoryId", i.categoryId)
+                if (i.audioFilePath != null) put("audioFilePath", i.audioFilePath)
+                if (i.audioDurationSec != null) put("audioDurationSec", i.audioDurationSec)
+                put("transcriptionStatus", i.transcriptionStatus.name)
+                put("archived", i.archived)
+                put("createdAt", i.createdAt)
+            })
+        }
+        root.put("ideas", ideaArr)
+
+        val cpArr = JSONArray()
+        commonplace.forEach { item ->
+            val tagIds = JSONArray()
+            item.tags.forEach { tagIds.put(it.id) }
+            cpArr.put(JSONObject().apply {
+                put("text", item.entry.text)
+                put("isPoem", item.entry.isPoem)
+                put("author", item.entry.author)
+                put("source", item.entry.source)
+                put("marginalia", item.entry.marginalia)
+                put("createdAt", item.entry.createdAt)
+                put("tagIds", tagIds)
+            })
+        }
+        root.put("commonplace", cpArr)
+
+        root.toString(2)
+    }
+
+    suspend fun buildMarkdownExport(db: LocusDatabase): String = withContext(Dispatchers.IO) {
+        val categories = db.categoryDao().getAllSnapshot().associateBy { it.id }
+        val tasks = db.taskDao().getAllSnapshot()
+        val ideas = db.ideaDao().getAllSnapshot()
+        val commonplace = db.commonplaceDao().getAllWithTagsSnapshot()
+        val dateStr = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+
+        buildString {
+            appendLine("# Locus Export")
+            appendLine("_Exported $dateStr_")
+            appendLine()
+            appendLine("## Tasks")
+            tasks.forEach { t ->
+                val catName = t.categoryId?.let { categories[it]?.name } ?: "General"
+                val box = if (t.completed) "x" else " "
+                val due = t.dueDateEpochDay?.let { " · ${LocalDate.ofEpochDay(it)}" } ?: ""
+                val rec = if (t.recurrence != RecurrenceRule.NONE) " · ${formatRecurrenceLabel(t.recurrence, t.recurrenceInterval)}" else ""
+                appendLine("- [$box] ${t.title} _(${catName}${due}${rec})_")
+                if (t.notes.isNotBlank()) appendLine("  - ${t.notes.replace("\n", " ")}")
+            }
+            appendLine()
+            appendLine("## Ideas")
+            ideas.filter { !it.archived }.forEach { i ->
+                val catName = i.categoryId?.let { categories[it]?.name } ?: "Inbox"
+                val ts = DateTimeFormatter.ofPattern("MMM d, yyyy").withZone(ZoneId.systemDefault())
+                    .format(Instant.ofEpochMilli(i.createdAt))
+                appendLine("- **$catName** ($ts): ${i.text.replace("\n", " ")}")
+            }
+            appendLine()
+            appendLine("## Commonplace Book")
+            commonplace.forEach { item ->
+                item.entry.text.lines().forEach { line -> appendLine("> $line") }
+                val src = if (item.entry.source.isNotBlank()) ", ${item.entry.source}" else ""
+                appendLine("> — *${item.entry.author}$src*")
+                if (item.tags.isNotEmpty()) {
+                    appendLine("\n_Themes:_ ${item.tags.joinToString(", ") { it.name }}")
+                }
+                if (item.entry.marginalia.isNotBlank()) {
+                    appendLine("\n_Why this mattered:_ ${item.entry.marginalia}")
+                }
+                appendLine("\n---\n")
+            }
+        }
+    }
+
+    suspend fun writeBackupToFolder(context: Context, folderUri: Uri, db: LocusDatabase): Boolean = withContext(Dispatchers.IO) {
+        val tree = DocumentFile.fromTreeUri(context, folderUri) ?: return@withContext false
+        if (!tree.canWrite()) return@withContext false
+
+        val json = buildJsonBackup(db)
+        val md = buildMarkdownExport(db)
+
+        writeFileInTree(context, tree, "locus-backup.json", "application/json", json) &&
+            writeFileInTree(context, tree, "locus-export.md", "text/markdown", md)
+    }
+
+    private fun writeFileInTree(
+        context: Context,
+        tree: DocumentFile,
+        fileName: String,
+        mime: String,
+        content: String
+    ): Boolean {
+        val existing = tree.findFile(fileName)
+        val target = existing ?: tree.createFile(mime, fileName) ?: return false
+        context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+        } ?: return false
+        return true
+    }
+
+    suspend fun restoreFromJson(db: LocusDatabase, jsonText: String): Int = withContext(Dispatchers.IO) {
+        val root = JSONObject(jsonText)
+        var restoredCount = 0
+
+        db.withTransaction {
+            val catIdMap = mutableMapOf<Long, Long>()
+            val existingCats = db.categoryDao().getAllSnapshot()
+
+            val catArr = root.optJSONArray("categories") ?: JSONArray()
+            for (i in 0 until catArr.length()) {
+                val obj = catArr.getJSONObject(i)
+                val oldId = obj.optLong("id", -1L)
+                val module = runCatching { AppModule.valueOf(obj.getString("module")) }.getOrDefault(AppModule.TASKS)
+                val name = obj.getString("name")
+                val match = existingCats.find { it.module == module && it.name.equals(name, ignoreCase = true) }
+                val newId = match?.id ?: db.categoryDao().insert(
+                    CategoryEntity(
+                        module = module,
+                        name = name,
+                        colorHex = obj.optString("colorHex", "#5A7D6C"),
+                        shoppingMode = obj.optBoolean("shoppingMode", false),
+                        sortOrder = obj.optInt("sortOrder", i)
+                    )
+                )
+                if (oldId != -1L) catIdMap[oldId] = newId
+            }
+
+            val taskArr = root.optJSONArray("tasks") ?: JSONArray()
+            for (i in 0 until taskArr.length()) {
+                val obj = taskArr.getJSONObject(i)
+                val oldCat = if (obj.has("categoryId") && !obj.isNull("categoryId")) obj.getLong("categoryId") else null
+                val due = if (obj.has("dueDateEpochDay") && !obj.isNull("dueDateEpochDay")) obj.getLong("dueDateEpochDay") else null
+                val rec = runCatching { RecurrenceRule.valueOf(obj.optString("recurrence", "NONE")) }
+                    .getOrDefault(RecurrenceRule.NONE)
+                val recInterval = obj.optInt("recurrenceInterval", 1).coerceAtLeast(1)
+                db.taskDao().upsert(
+                    TaskEntity(
+                        title = obj.getString("title"),
+                        categoryId = oldCat?.let { catIdMap[it] },
+                        dueDateEpochDay = due,
+                        recurrence = rec,
+                        recurrenceInterval = recInterval,
+                        completed = obj.optBoolean("completed", false),
+                        notes = obj.optString("notes", ""),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+                restoredCount++
+            }
+
+            val ideaArr = root.optJSONArray("ideas") ?: JSONArray()
+            for (i in 0 until ideaArr.length()) {
+                val obj = ideaArr.getJSONObject(i)
+                val oldCat = if (obj.has("categoryId") && !obj.isNull("categoryId")) obj.getLong("categoryId") else null
+                db.ideaDao().upsert(
+                    IdeaEntity(
+                        text = obj.getString("text"),
+                        categoryId = oldCat?.let { catIdMap[it] },
+                        audioFilePath = if (obj.has("audioFilePath") && !obj.isNull("audioFilePath")) obj.getString("audioFilePath") else null,
+                        audioDurationSec = if (obj.has("audioDurationSec") && !obj.isNull("audioDurationSec")) obj.getInt("audioDurationSec") else null,
+                        transcriptionStatus = runCatching {
+                            TranscriptionStatus.valueOf(obj.optString("transcriptionStatus", "NONE"))
+                        }.getOrDefault(TranscriptionStatus.NONE),
+                        archived = obj.optBoolean("archived", false),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+                restoredCount++
+            }
+
+            val cpArr = root.optJSONArray("commonplace") ?: JSONArray()
+            for (i in 0 until cpArr.length()) {
+                val obj = cpArr.getJSONObject(i)
+                val tagIdsJson = obj.optJSONArray("tagIds") ?: JSONArray()
+                val mappedTags = mutableListOf<Long>()
+                for (j in 0 until tagIdsJson.length()) {
+                    catIdMap[tagIdsJson.getLong(j)]?.let { mappedTags.add(it) }
+                }
+                db.commonplaceDao().saveEntryWithTags(
+                    CommonplaceEntryEntity(
+                        text = obj.getString("text"),
+                        isPoem = obj.optBoolean("isPoem", false),
+                        author = obj.optString("author", "Unknown"),
+                        source = obj.optString("source", ""),
+                        marginalia = obj.optString("marginalia", ""),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    ),
+                    mappedTags
+                )
+                restoredCount++
+            }
+        }
+        restoredCount
+    }
+
+    fun syncWeeklySchedule(context: Context, enabled: Boolean) {
+        val wm = WorkManager.getInstance(context)
+        if (enabled) {
+            val req = PeriodicWorkRequestBuilder<WeeklyBackupWorker>(7, TimeUnit.DAYS).build()
+            wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+        } else {
+            wm.cancelUniqueWork(WORK_NAME)
+        }
+    }
+}
+
+class WeeklyBackupWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val prefs = LocusPreferences(applicationContext)
+        val userPrefs = prefs.userPrefs.first()
+        val uriStr = userPrefs.backupFolderUri ?: return Result.success()
+        val db = LocusDatabase.getInstance(applicationContext)
+        val ok = BackupManager.writeBackupToFolder(applicationContext, Uri.parse(uriStr), db)
+        if (ok) {
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            return Result.success()
+        }
+        return Result.retry()
+    }
+}
+"""
+
+# ==============================================================================
+# 4C. VOICE RECORDING (16 kHz MONO WAV) & OFFLINE WHISPER (SHERPA-ONNX)
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/audio/WavAudioRecorder.kt"] = r"""package com.locus.app.audio
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+
+/**
+ * Records 16 kHz, 16-bit mono PCM WAV directly so Whisper can transcribe it
+ * with zero format conversion.
+ */
+class WavAudioRecorder(private val context: Context) {
+    private val sampleRate = 16000
+    private var audioRecord: AudioRecord? = null
+    private var recordingThread: Thread? = null
+    @Volatile private var isRecording = false
+    private var outputFile: File? = null
+    private var startTimeMs: Long = 0L
+
+    private val _amplitude = MutableStateFlow(0.15f)
+    val amplitude: StateFlow<Float> = _amplitude
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        val dir = File(context.filesDir, "voice_memos").apply { mkdirs() }
+        val file = File(dir, "idea_${System.currentTimeMillis()}.wav")
+        outputFile = file
+
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return false
+        }
+
+        audioRecord = recorder
+        isRecording = true
+        startTimeMs = System.currentTimeMillis()
+        recorder.startRecording()
+
+        recordingThread = Thread {
+            FileOutputStream(file).use { fos ->
+                fos.write(ByteArray(44)) // placeholder WAV header
+                val pcmBuffer = ShortArray(minBuf / 2)
+                val byteBuffer = ByteArray(pcmBuffer.size * 2)
+                var totalBytes = 0L
+
+                while (isRecording) {
+                    val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
+                    if (read > 0) {
+                        var peak = 0
+                        for (i in 0 until read) {
+                            val s = pcmBuffer[i]
+                            val a = abs(s.toInt())
+                            if (a > peak) peak = a
+                            byteBuffer[i * 2] = (s.toInt() and 0xFF).toByte()
+                            byteBuffer[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+                        }
+                        _amplitude.value = (peak / 18000f).coerceIn(0.12f, 1.0f)
+                        fos.write(byteBuffer, 0, read * 2)
+                        totalBytes += read * 2
+                    }
+                }
+                fos.flush()
+                writeWavHeader(file, totalBytes, sampleRate)
+            }
+        }.apply { start() }
+
+        return true
+    }
+
+    fun stopAndSave(): Pair<String, Int>? {
+        if (!isRecording) return null
+        isRecording = false
+        runCatching {
+            audioRecord?.stop()
+            recordingThread?.join(1500)
+            audioRecord?.release()
+        }
+        audioRecord = null
+        recordingThread = null
+
+        val file = outputFile ?: return null
+        val durationSec = ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt().coerceAtLeast(1)
+        return "voice_memos/${file.name}" to durationSec
+    }
+
+    fun cancel() {
+        isRecording = false
+        runCatching {
+            audioRecord?.stop()
+            recordingThread?.join(1000)
+            audioRecord?.release()
+        }
+        audioRecord = null
+        recordingThread = null
+        outputFile?.delete()
+        outputFile = null
+    }
+
+    private fun writeWavHeader(file: File, totalAudioLen: Long, sampleRate: Int) {
+        val totalDataLen = totalAudioLen + 36
+        val byteRate = sampleRate * 2L
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataLen.toInt())
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1)
+            putShort(1)
+            putInt(sampleRate)
+            putInt(byteRate.toInt())
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(totalAudioLen.toInt())
+        }.array()
+
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.seek(0)
+            raf.write(header)
+        }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/audio/WhisperEngine.kt"] = r"""package com.locus.app.audio
+
+import android.content.Context
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+object WhisperEngine {
+    private const val BASE_URL = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small.en/resolve/main"
+    private val MODEL_FILES = listOf(
+        "small.en-encoder.int8.onnx",
+        "small.en-decoder.int8.onnx",
+        "small.en-tokens.txt"
+    )
+
+    private fun modelDir(context: Context): File = File(context.filesDir, "whisper_small_en")
+
+    fun isModelReady(context: Context): Boolean {
+        val dir = modelDir(context)
+        return MODEL_FILES.all { File(dir, it).let { f -> f.exists() && f.length() > 100 } }
+    }
+
+    fun deleteModel(context: Context) {
+        modelDir(context).deleteRecursively()
+    }
+
+    suspend fun downloadModel(
+        context: Context,
+        onProgress: (Float, String) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = modelDir(context).apply { mkdirs() }
+            MODEL_FILES.forEachIndexed { idx, fileName ->
+                val target = File(dir, fileName)
+                val tmp = File(dir, "$fileName.part")
+                val conn = (URL("$BASE_URL/$fileName").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                }
+                val total = conn.contentLengthLong.coerceAtLeast(1L)
+                var downloaded = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val fileFrac = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            val overall = ((idx + fileFrac) / MODEL_FILES.size.toFloat()).coerceIn(0f, 1f)
+                            onProgress(overall, "Downloading $fileName (${(fileFrac * 100).toInt()}%)…")
+                        }
+                    }
+                }
+                conn.disconnect()
+                if (target.exists()) target.delete()
+                tmp.renameTo(target)
+            }
+            onProgress(1f, "Whisper small.en ready (100% offline)")
+        }
+    }
+
+    suspend fun transcribeWav(context: Context, relativeWavPath: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(isModelReady(context)) { "Whisper model not installed" }
+            val wavFile = File(context.filesDir, relativeWavPath)
+            require(wavFile.exists()) { "Audio file missing" }
+
+            val samples = readWav16kMono(wavFile)
+            val dir = modelDir(context)
+            val config = OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    whisper = OfflineWhisperModelConfig(
+                        encoder = File(dir, "small.en-encoder.int8.onnx").absolutePath,
+                        decoder = File(dir, "small.en-decoder.int8.onnx").absolutePath,
+                        language = "en",
+                        task = "transcribe"
+                    ),
+                    tokens = File(dir, "small.en-tokens.txt").absolutePath,
+                    numThreads = 2,
+                    provider = "cpu"
+                )
+            )
+            val recognizer = OfflineRecognizer(assetManager = null, config = config)
+            try {
+                val stream = recognizer.createStream()
+                try {
+                    stream.acceptWaveform(samples, sampleRate = 16000)
+                    recognizer.decode(stream)
+                    recognizer.getResult(stream).text.trim()
+                } finally {
+                    stream.release()
+                }
+            } finally {
+                recognizer.release()
+            }
+        }
+    }
+
+    private fun readWav16kMono(file: File): FloatArray {
+        val bytes = file.readBytes()
+        if (bytes.size <= 44) return FloatArray(0)
+        val count = (bytes.size - 44) / 2
+        val bb = ByteBuffer.wrap(bytes, 44, count * 2).order(ByteOrder.LITTLE_ENDIAN)
+        return FloatArray(count) { bb.short / 32768.0f }
+    }
+}
+"""
+
+# ==============================================================================
+# 4D. OFFLINE ML KIT OCR HELPER (COMMONPLACE)
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/ocr/OcrHelper.kt"] = r"""package com.locus.app.ocr
+
+import android.content.Context
+import android.net.Uri
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+data class OcrBlock(
+    val id: Int,
+    val proseText: String,
+    val linePreservedText: String
+)
+
+object OcrHelper {
+    suspend fun recognizeFromUri(context: Context, uri: Uri): List<OcrBlock> =
+        suspendCancellableCoroutine { cont ->
+            val image = runCatching { InputImage.fromFilePath(context, uri) }.getOrNull()
+            if (image == null) {
+                cont.resume(emptyList())
+                return@suspendCancellableCoroutine
+            }
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    val blocks = visionText.textBlocks.mapIndexedNotNull { idx, block ->
+                        val lines = block.lines.map { it.text.trim() }.filter { it.isNotBlank() }
+                        if (lines.isEmpty()) null
+                        else OcrBlock(
+                            id = idx,
+                            proseText = lines.joinToString(" "),
+                            linePreservedText = lines.joinToString("\n")
+                        )
+                    }
+                    recognizer.close()
+                    if (cont.isActive) cont.resume(blocks)
+                }
+                .addOnFailureListener {
+                    recognizer.close()
+                    if (cont.isActive) cont.resume(emptyList())
+                }
+        }
+}
+"""
+
+# ==============================================================================
+# 5. WARM MINIMALIST THEME & CURATED PALETTE
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/ui/theme/LocusTheme.kt"] = r"""package com.locus.app.ui.theme
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import com.locus.app.data.local.AppModule
+
+data class LocusColors(
+    val bgApp: Color,
+    val bgSurface: Color,
+    val bgSurfaceAlt: Color,
+    val border: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val accentTasks: Color,
+    val accentIdeas: Color,
+    val accentCommonplace: Color,
+    val danger: Color,
+    val isDark: Boolean
+) {
+    fun accentFor(module: AppModule): Color = when (module) {
+        AppModule.TASKS -> accentTasks
+        AppModule.IDEAS -> accentIdeas
+        AppModule.COMMONPLACE -> accentCommonplace
+    }
+}
+
+val LightLocusColors = LocusColors(
+    bgApp = Color(0xFFFAF9F6),
+    bgSurface = Color(0xFFFFFFFF),
+    bgSurfaceAlt = Color(0xFFF3F1EC),
+    border = Color(0xFFE5E1D8),
+    textPrimary = Color(0xFF1F1E1C),
+    textSecondary = Color(0xFF6B6863),
+    textMuted = Color(0xFF9A968E),
+    accentTasks = Color(0xFF5A7D6C),
+    accentIdeas = Color(0xFFC88A36),
+    accentCommonplace = Color(0xFFB55D4C),
+    danger = Color(0xFFB84A39),
+    isDark = false
+)
+
+val DarkLocusColors = LocusColors(
+    bgApp = Color(0xFF141413),
+    bgSurface = Color(0xFF1E1D1B),
+    bgSurfaceAlt = Color(0xFF272522),
+    border = Color(0xFF2E2D2A),
+    textPrimary = Color(0xFFEAE7E1),
+    textSecondary = Color(0xFF9C9890),
+    textMuted = Color(0xFF6E6A63),
+    accentTasks = Color(0xFF6EA37D),
+    accentIdeas = Color(0xFFD9A04C),
+    accentCommonplace = Color(0xFFCF7B68),
+    danger = Color(0xFFE07060),
+    isDark = true
+)
+
+val CuratedPalette = listOf(
+    "Sage" to "#4A7C59",
+    "Slate" to "#5A738E",
+    "Ochre" to "#B87D2B",
+    "Terracotta" to "#A85542",
+    "Plum" to "#7C5873",
+    "Olive" to "#6E7F4F",
+    "Clay" to "#9E7462",
+    "Charcoal" to "#575550"
+)
+
+fun parseHexColor(hex: String, fallback: Color = Color(0xFF5A7D6C)): Color {
+    return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+}
+
+val LocalLocusColors = staticCompositionLocalOf { LightLocusColors }
+val LocalFontScale = staticCompositionLocalOf { 1.0f }
+
+@Composable
+fun LocusTheme(
+    darkTheme: Boolean,
+    fontScale: Float,
+    content: @Composable () -> Unit
+) {
+    val locusColors = if (darkTheme) DarkLocusColors else LightLocusColors
+    val m3Scheme = if (darkTheme) {
+        darkColorScheme(
+            primary = locusColors.accentTasks,
+            background = locusColors.bgApp,
+            surface = locusColors.bgSurface,
+            onBackground = locusColors.textPrimary,
+            onSurface = locusColors.textPrimary
+        )
+    } else {
+        lightColorScheme(
+            primary = locusColors.accentTasks,
+            background = locusColors.bgApp,
+            surface = locusColors.bgSurface,
+            onBackground = locusColors.textPrimary,
+            onSurface = locusColors.textPrimary
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalLocusColors provides locusColors,
+        LocalFontScale provides fontScale
+    ) {
+        MaterialTheme(colorScheme = m3Scheme, content = content)
+    }
+}
+
+@Composable
+fun LocusSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    accent: Color
+) {
+    val colors = LocalLocusColors.current
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = accent,
+            checkedBorderColor = accent,
+            uncheckedThumbColor = if (colors.isDark) Color(0xFFB5B0A6) else Color(0xFF575550),
+            uncheckedTrackColor = if (colors.isDark) Color(0xFF2B2926) else Color(0xFFE3DFD7),
+            uncheckedBorderColor = if (colors.isDark) Color(0xFF575550) else Color(0xFF8C877E)
+        )
+    )
+}
+"""
+
+# ==============================================================================
+# 6. VIEWMODEL (ALL MODULES, AUDIO, WHISPER, BACKUPS & WIDGET REFRESH)
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/ui/LocusViewModel.kt"] = r"""package com.locus.app.ui
+
+import android.app.Application
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.locus.app.audio.WhisperEngine
+import com.locus.app.data.backup.BackupManager
+import com.locus.app.data.local.*
+import com.locus.app.data.preferences.FontScaleOption
+import com.locus.app.data.preferences.LocusPreferences
+import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.widgets.refreshAllLocusWidgets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
+
+class LocusViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val db = LocusDatabase.getInstance(appContext)
+    private val prefs = LocusPreferences(appContext)
+
+    val userPrefs: StateFlow<UserPrefs> = prefs.userPrefs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
+
+    val allCategories: StateFlow<List<CategoryEntity>> = db.categoryDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tasks: StateFlow<List<TaskEntity>> = db.taskDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val ideas: StateFlow<List<IdeaEntity>> = db.ideaDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val commonplace: StateFlow<List<CommonplaceEntryWithTags>> = db.commonplaceDao().observeAllWithTags()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _playingIdeaId = MutableStateFlow<Long?>(null)
+    val playingIdeaId: StateFlow<Long?> = _playingIdeaId.asStateFlow()
+
+    private val _whisperReady = MutableStateFlow(WhisperEngine.isModelReady(appContext))
+    val whisperReady: StateFlow<Boolean> = _whisperReady.asStateFlow()
+
+    private val _whisperProgress = MutableStateFlow<Float?>(null)
+    val whisperProgress: StateFlow<Float?> = _whisperProgress.asStateFlow()
+
+    private val _whisperStatus = MutableStateFlow("")
+    val whisperStatus: StateFlow<String> = _whisperStatus.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private var mediaPlayer: MediaPlayer? = null
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    private fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    private fun refreshWidgets() {
+        viewModelScope.launch {
+            runCatching { refreshAllLocusWidgets(appContext) }
+        }
+    }
+
+    // ---- Preferences ----
+    fun setDarkMode(enabled: Boolean) = viewModelScope.launch {
+        prefs.setDarkMode(enabled)
+        refreshWidgets()
+    }
+
+    fun setFontScale(option: FontScaleOption) = viewModelScope.launch {
+        prefs.setFontScale(option)
+    }
+
+    fun cycleFontScale() = viewModelScope.launch {
+        val next = userPrefs.value.fontScale.next()
+        prefs.setFontScale(next)
+        showToast("Text size: ${next.fullLabel}")
+    }
+
+    // ---- Categories ----
+    fun addCategory(module: AppModule, name: String, colorHex: String, shoppingMode: Boolean) = viewModelScope.launch {
+        val existing = allCategories.value.filter { it.module == module }
+        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        db.categoryDao().insert(
+            CategoryEntity(
+                module = module,
+                name = name.trim(),
+                colorHex = colorHex,
+                shoppingMode = if (module == AppModule.TASKS) shoppingMode else false,
+                sortOrder = nextOrder
+            )
+        )
+        refreshWidgets()
+        showToast("Added \"${name.trim()}\"")
+    }
+
+    fun updateCategory(cat: CategoryEntity) = viewModelScope.launch {
+        db.categoryDao().update(cat)
+        refreshWidgets()
+    }
+
+    fun moveCategory(cat: CategoryEntity, delta: Int) = viewModelScope.launch {
+        val list = allCategories.value.filter { it.module == cat.module }.toMutableList()
+        val idx = list.indexOfFirst { it.id == cat.id }
+        val targetIdx = idx + delta
+        if (idx == -1 || targetIdx !in list.indices) return@launch
+        val moved = list.removeAt(idx)
+        list.add(targetIdx, moved)
+        list.forEachIndexed { order, item ->
+            db.categoryDao().update(item.copy(sortOrder = order))
+        }
+        refreshWidgets()
+    }
+
+    fun deleteCategory(cat: CategoryEntity) = viewModelScope.launch {
+        db.categoryDao().delete(cat)
+        refreshWidgets()
+    }
+
+    // ---- Tasks ----
+    fun saveTask(task: TaskEntity) = viewModelScope.launch {
+        db.taskDao().upsert(task.copy(title = task.title.trim(), notes = task.notes.trim()))
+        refreshWidgets()
+    }
+
+    fun toggleTask(task: TaskEntity) = viewModelScope.launch {
+        db.taskDao().toggleTaskCompletion(task)
+        refreshWidgets()
+    }
+
+    fun deleteTask(task: TaskEntity) = viewModelScope.launch {
+        db.taskDao().delete(task)
+        refreshWidgets()
+    }
+
+    fun uncheckCompleted(categoryId: Long?) = viewModelScope.launch {
+        db.taskDao().uncheckCompleted(categoryId)
+        refreshWidgets()
+        showToast("Items unchecked for next trip")
+    }
+
+    fun clearCompleted(categoryId: Long?) = viewModelScope.launch {
+        db.taskDao().clearCompleted(categoryId)
+        refreshWidgets()
+        showToast("Completed items cleared")
+    }
+
+    // ---- Ideas & Voice Memos ----
+    fun saveIdea(idea: IdeaEntity) = viewModelScope.launch {
+        db.ideaDao().upsert(idea.copy(text = idea.text.trim()))
+    }
+
+    fun deleteIdea(idea: IdeaEntity) = viewModelScope.launch {
+        if (_playingIdeaId.value == idea.id) stopAudio()
+        idea.audioFilePath?.let { File(appContext.filesDir, it).delete() }
+        db.ideaDao().delete(idea)
+    }
+
+    fun toggleArchiveIdea(idea: IdeaEntity) = viewModelScope.launch {
+        db.ideaDao().upsert(idea.copy(archived = !idea.archived))
+        showToast(if (!idea.archived) "Idea archived" else "Idea restored")
+    }
+
+    fun promoteIdeaToTask(idea: IdeaEntity) = viewModelScope.launch {
+        val firstTaskCat = allCategories.value.firstOrNull { it.module == AppModule.TASKS }?.id
+        val firstLine = idea.text.lines().firstOrNull()?.take(80)?.ifBlank { "New Task" } ?: "New Task"
+        db.taskDao().upsert(
+            TaskEntity(
+                title = firstLine,
+                categoryId = firstTaskCat,
+                dueDateEpochDay = LocalDate.now().toEpochDay(),
+                notes = idea.text
+            )
+        )
+        refreshWidgets()
+        showToast("Promoted to Tasks")
+    }
+
+    fun saveVoiceIdea(relativePath: String, durationSec: Int, categoryId: Long?, quickNote: String) = viewModelScope.launch {
+        val ready = WhisperEngine.isModelReady(appContext)
+        val initialText = when {
+            quickNote.isNotBlank() -> quickNote.trim()
+            ready -> "Transcribing voice memo offline…"
+            else -> "Voice memo (${durationSec}s) — install Whisper in Settings to transcribe offline."
+        }
+        val status = if (ready) TranscriptionStatus.PENDING else TranscriptionStatus.NONE
+        val id = db.ideaDao().upsert(
+            IdeaEntity(
+                text = initialText,
+                categoryId = categoryId,
+                audioFilePath = relativePath,
+                audioDurationSec = durationSec,
+                transcriptionStatus = status
+            )
+        )
+        if (ready) {
+            transcribeIdeaById(id, relativePath, quickNote.trim())
+        } else {
+            showToast("Voice memo saved")
+        }
+    }
+
+    fun transcribeIdea(idea: IdeaEntity) = viewModelScope.launch {
+        val path = idea.audioFilePath ?: return@launch
+        db.ideaDao().upsert(idea.copy(transcriptionStatus = TranscriptionStatus.PENDING))
+        transcribeIdeaById(idea.id, path, "")
+    }
+
+    private fun transcribeIdeaById(ideaId: Long, relativePath: String, prefixNote: String) = viewModelScope.launch {
+        val result = WhisperEngine.transcribeWav(appContext, relativePath)
+        val current = db.ideaDao().getAllSnapshot().find { it.id == ideaId } ?: return@launch
+        result.onSuccess { transcript ->
+            val combined = when {
+                transcript.isBlank() -> current.text
+                prefixNote.isNotBlank() -> "$prefixNote\n\n$transcript"
+                else -> transcript
+            }
+            db.ideaDao().upsert(current.copy(text = combined, transcriptionStatus = TranscriptionStatus.DONE))
+            showToast("Offline transcription complete")
+        }.onFailure { err ->
+            db.ideaDao().upsert(current.copy(transcriptionStatus = TranscriptionStatus.FAILED))
+            showToast("Transcription failed: ${err.message ?: "unknown error"}")
+        }
+    }
+
+    fun togglePlayIdeaAudio(idea: IdeaEntity) {
+        val path = idea.audioFilePath ?: return
+        if (_playingIdeaId.value == idea.id) {
+            stopAudio()
+            return
+        }
+        stopAudio()
+        val file = File(appContext.filesDir, path)
+        if (!file.exists()) {
+            showToast("Audio file not found")
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                setOnCompletionListener { stopAudio() }
+                start()
+            }
+            mediaPlayer = mp
+            _playingIdeaId.value = idea.id
+        }.onFailure {
+            showToast("Could not play audio")
+        }
+    }
+
+    fun rewindPlaying10s() {
+        mediaPlayer?.let { mp ->
+            runCatching { mp.seekTo((mp.currentPosition - 10_000).coerceAtLeast(0)) }
+        }
+    }
+
+    fun deleteIdeaAudio(idea: IdeaEntity) = viewModelScope.launch {
+        if (_playingIdeaId.value == idea.id) stopAudio()
+        idea.audioFilePath?.let { File(appContext.filesDir, it).delete() }
+        db.ideaDao().upsert(idea.copy(audioFilePath = null, audioDurationSec = null, transcriptionStatus = TranscriptionStatus.NONE))
+        showToast("Audio deleted, text kept")
+    }
+
+    private fun stopAudio() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        _playingIdeaId.value = null
+    }
+
+    // ---- Whisper Model ----
+    fun downloadWhisperModel() = viewModelScope.launch {
+        if (_whisperProgress.value != null) return@launch
+        _whisperProgress.value = 0.01f
+        val res = WhisperEngine.downloadModel(appContext) { prog, status ->
+            _whisperProgress.value = prog
+            _whisperStatus.value = status
+        }
+        _whisperProgress.value = null
+        _whisperReady.value = WhisperEngine.isModelReady(appContext)
+        res.onSuccess {
+            showToast("Whisper small.en installed")
+        }.onFailure { err ->
+            _whisperStatus.value = "Download failed: ${err.message}"
+            showToast("Whisper download failed")
+        }
+    }
+
+    fun deleteWhisperModel() = viewModelScope.launch {
+        withContext(Dispatchers.IO) { WhisperEngine.deleteModel(appContext) }
+        _whisperReady.value = false
+        _whisperStatus.value = ""
+        showToast("Whisper model removed")
+    }
+
+    // ---- Commonplace ----
+    fun saveCommonplace(entry: CommonplaceEntryEntity, tagIds: List<Long>) = viewModelScope.launch {
+        db.commonplaceDao().saveEntryWithTags(
+            entry.copy(
+                author = entry.author.trim().ifBlank { "Unknown" },
+                source = entry.source.trim(),
+                marginalia = entry.marginalia.trim()
+            ),
+            tagIds
+        )
+        refreshWidgets()
+    }
+
+    fun deleteCommonplace(entry: CommonplaceEntryEntity) = viewModelScope.launch {
+        db.commonplaceDao().deleteEntry(entry)
+        refreshWidgets()
+    }
+
+    // ---- Backups & Restore ----
+    fun setBackupFolder(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        runCatching {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        prefs.setBackupFolderUri(uri.toString())
+        showToast("Auto-backup folder saved")
+    }
+
+    fun setWeeklyAutoBackup(enabled: Boolean) = viewModelScope.launch {
+        prefs.setWeeklyAutoBackup(enabled)
+        BackupManager.syncWeeklySchedule(appContext, enabled)
+        showToast(if (enabled) "Weekly auto-backup enabled" else "Weekly auto-backup paused")
+    }
+
+    fun backupToFolderNow() = viewModelScope.launch {
+        val uriStr = userPrefs.value.backupFolderUri ?: return@launch
+        val ok = BackupManager.writeBackupToFolder(appContext, Uri.parse(uriStr), db)
+        if (ok) {
+            prefs.setLastBackupEpochMs(System.currentTimeMillis())
+            showToast("Backed up JSON & Markdown")
+        } else {
+            showToast("Backup failed — re-select folder")
+        }
+    }
+
+    fun exportJsonToUri(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        val json = BackupManager.buildJsonBackup(db)
+        withContext(Dispatchers.IO) {
+            appContext.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+        }
+        prefs.setLastBackupEpochMs(System.currentTimeMillis())
+        showToast("Exported locus-backup.json")
+    }
+
+    fun exportMarkdownToUri(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        val md = BackupManager.buildMarkdownExport(db)
+        withContext(Dispatchers.IO) {
+            appContext.contentResolver.openOutputStream(uri)?.use { it.write(md.toByteArray()) }
+        }
+        prefs.setLastBackupEpochMs(System.currentTimeMillis())
+        showToast("Exported locus-export.md")
+    }
+
+    fun restoreJsonFromUri(uri: Uri?) = viewModelScope.launch {
+        if (uri == null) return@launch
+        val res = runCatching {
+            val text = withContext(Dispatchers.IO) {
+                appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            }
+            BackupManager.restoreFromJson(db, text)
+        }
+        res.onSuccess { count ->
+            refreshWidgets()
+            showToast("Restored $count items")
+        }.onFailure {
+            showToast("Could not restore backup file")
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopAudio()
+    }
+}
+"""
+
+# ==============================================================================
+# 7. MAIN COMPOSE UI (TASKS, IDEAS, COMMONPLACE, SEARCH & SETTINGS)
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/ui/LocusApp.kt"] = r"""package com.locus.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.locus.app.audio.WavAudioRecorder
+import com.locus.app.data.local.*
+import com.locus.app.data.preferences.FontScaleOption
+import com.locus.app.data.preferences.UserPrefs
+import com.locus.app.ocr.OcrBlock
+import com.locus.app.ocr.OcrHelper
+import com.locus.app.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+data class WidgetLaunchAction(
+    val type: String,
+    val categoryId: Long = -1L,
+    val commonplaceId: Long = -1L,
+    val nonce: Long = 0L
+)
+
+private fun formatSeconds(sec: Int?): String {
+    val s = (sec ?: 0).coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+private fun formatTimestamp(epochMs: Long): String {
+    val date = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    return when {
+        date.isEqual(today) -> DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault())
+            .format(Instant.ofEpochMilli(epochMs))
+        date.isEqual(today.minusDays(1)) -> "Yesterday"
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d"))
+    }
+}
+
+private fun formatDueDate(epochDay: Long?): Pair<String, Boolean>? {
+    if (epochDay == null) return null
+    val date = LocalDate.ofEpochDay(epochDay)
+    val today = LocalDate.now()
+    return when {
+        date.isEqual(today) -> "Today" to false
+        date.isEqual(today.plusDays(1)) -> "Tomorrow" to false
+        date.isEqual(today.minusDays(1)) -> "Yesterday" to true
+        date.isBefore(today) -> date.format(DateTimeFormatter.ofPattern("MMM d")) to true
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d")) to false
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LocusApp(
+    viewModel: LocusViewModel,
+    sharedText: String? = null,
+    onConsumeSharedText: () -> Unit = {},
+    widgetAction: WidgetLaunchAction? = null,
+    onConsumeWidgetAction: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val userPrefs by viewModel.userPrefs.collectAsStateWithLifecycle()
+    val allCategories by viewModel.allCategories.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val ideas by viewModel.ideas.collectAsStateWithLifecycle()
+    val commonplace by viewModel.commonplace.collectAsStateWithLifecycle()
+    val playingIdeaId by viewModel.playingIdeaId.collectAsStateWithLifecycle()
+    val whisperReady by viewModel.whisperReady.collectAsStateWithLifecycle()
+    val whisperProgress by viewModel.whisperProgress.collectAsStateWithLifecycle()
+    val whisperStatus by viewModel.whisperStatus.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+
+    var currentTab by remember { mutableStateOf(AppModule.TASKS) }
+    var selectedTaskCat by remember { mutableStateOf<Long?>(null) }
+    var selectedIdeaCat by remember { mutableStateOf<Long?>(null) }
+    var selectedCpCat by remember { mutableStateOf<Long?>(null) }
+    var showArchivedIdeas by remember { mutableStateOf(false) }
+
+    // Overlays & Sheets
+    var showSearch by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var showNewTaskSheet by remember { mutableStateOf(false) }
+    var showVoiceRecorder by remember { mutableStateOf(false) }
+    var showNewIdeaSheet by remember { mutableStateOf(false) }
+    var prefillIdeaText by remember { mutableStateOf("") }
+    var activeIdeaId by remember { mutableStateOf<Long?>(null) }
+    var activeCpId by remember { mutableStateOf<Long?>(null) }
+    var editingCp by remember { mutableStateOf<CommonplaceEntryWithTags?>(null) }
+    var showNewCpSheet by remember { mutableStateOf(false) }
+    var prefillCpText by remember { mutableStateOf("") }
+    var prefillCpPoem by remember { mutableStateOf(false) }
+    var cpFabMenuOpen by remember { mutableStateOf(false) }
+    var ocrBlocks by remember { mutableStateOf<List<OcrBlock>?>(null) }
+    var pendingShareText by remember { mutableStateOf<String?>(null) }
+    var pendingOcrPhotoUri by remember { mutableStateOf<Uri?>(null) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toastMessage) {
+        if (!toastMessage.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(toastMessage!!)
+            viewModel.clearToast()
+        }
+    }
+
+    LaunchedEffect(sharedText) {
+        if (!sharedText.isNullOrBlank()) {
+            pendingShareText = sharedText
+            onConsumeSharedText()
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showVoiceRecorder = true
+    }
+
+    fun launchVoiceRecorder() {
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasPerm) showVoiceRecorder = true
+        else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    val ocrCameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingOcrPhotoUri
+        if (success && uri != null) {
+            scope.launch {
+                val blocks = OcrHelper.recognizeFromUri(context, uri)
+                if (blocks.isNotEmpty()) {
+                    ocrBlocks = blocks
+                } else {
+                    snackbarHostState.showSnackbar("No text detected in photo")
+                }
+            }
+        }
+    }
+
+    fun launchOcrCamera() {
+        val dir = File(context.cacheDir, "ocr").apply { mkdirs() }
+        val file = File(dir, "scan_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        pendingOcrPhotoUri = uri
+        ocrCameraLauncher.launch(uri)
+    }
+
+    LaunchedEffect(widgetAction) {
+        val action = widgetAction ?: return@LaunchedEffect
+        when (action.type) {
+            "VOICE" -> {
+                currentTab = AppModule.IDEAS
+                launchVoiceRecorder()
+            }
+            "TASKS" -> {
+                currentTab = AppModule.TASKS
+                selectedTaskCat = if (action.categoryId > 0L) action.categoryId else null
+            }
+            "NEW_TASK" -> {
+                currentTab = AppModule.TASKS
+                selectedTaskCat = if (action.categoryId > 0L) action.categoryId else null
+                showNewTaskSheet = true
+            }
+            "COMMONPLACE" -> {
+                currentTab = AppModule.COMMONPLACE
+                if (action.commonplaceId > 0L) activeCpId = action.commonplaceId
+            }
+        }
+        onConsumeWidgetAction()
+    }
+
+    LocusTheme(darkTheme = userPrefs.darkMode, fontScale = userPrefs.fontScale.multiplier) {
+        val colors = LocalLocusColors.current
+        val activeAccent = colors.accentFor(currentTab)
+
+        val taskCats = remember(allCategories) { allCategories.filter { it.module == AppModule.TASKS } }
+        val ideaCats = remember(allCategories) { allCategories.filter { it.module == AppModule.IDEAS } }
+        val cpCats = remember(allCategories) { allCategories.filter { it.module == AppModule.COMMONPLACE } }
+
+        val activeCats = when (currentTab) {
+            AppModule.TASKS -> taskCats
+            AppModule.IDEAS -> ideaCats
+            AppModule.COMMONPLACE -> cpCats
+        }
+        val activeCatId = when (currentTab) {
+            AppModule.TASKS -> selectedTaskCat
+            AppModule.IDEAS -> selectedIdeaCat
+            AppModule.COMMONPLACE -> selectedCpCat
+        }
+
+        Box(modifier = Modifier.fillMaxSize().background(colors.bgApp)) {
+            Scaffold(
+                containerColor = colors.bgApp,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    Column(modifier = Modifier.statusBarsPadding()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = when (currentTab) {
+                                    AppModule.TASKS -> "Tasks"
+                                    AppModule.IDEAS -> "Ideas"
+                                    AppModule.COMMONPLACE -> "Commonplace"
+                                },
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (currentTab == AppModule.COMMONPLACE && commonplace.isNotEmpty()) {
+                                    IconButton(onClick = { activeCpId = commonplace.random().entry.id }) {
+                                        Icon(Icons.Rounded.Shuffle, contentDescription = "Random Passage", tint = colors.textSecondary)
+                                    }
+                                }
+                                IconButton(onClick = { showSearch = true }) {
+                                    Icon(Icons.Rounded.Search, contentDescription = "Search", tint = colors.textSecondary)
+                                }
+                                IconButton(onClick = { showSettings = true }) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = colors.textSecondary)
+                                }
+                            }
+                        }
+
+                        // Multi-row wrapped Category Filter Pills
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            CategoryFilterChip(
+                                label = "All",
+                                colorHex = null,
+                                selected = activeCatId == null,
+                                accent = activeAccent,
+                                onClick = {
+                                    when (currentTab) {
+                                        AppModule.TASKS -> selectedTaskCat = null
+                                        AppModule.IDEAS -> selectedIdeaCat = null
+                                        AppModule.COMMONPLACE -> selectedCpCat = null
+                                    }
+                                }
+                            )
+                            activeCats.forEach { cat ->
+                                CategoryFilterChip(
+                                    label = cat.name,
+                                    colorHex = cat.colorHex,
+                                    selected = activeCatId == cat.id,
+                                    accent = activeAccent,
+                                    onClick = {
+                                        when (currentTab) {
+                                            AppModule.TASKS -> selectedTaskCat = cat.id
+                                            AppModule.IDEAS -> selectedIdeaCat = cat.id
+                                            AppModule.COMMONPLACE -> selectedCpCat = cat.id
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                },
+                floatingActionButton = {
+                    when (currentTab) {
+                        AppModule.TASKS -> {
+                            FloatingActionButton(
+                                onClick = { showNewTaskSheet = true },
+                                containerColor = colors.accentTasks,
+                                contentColor = Color.White,
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "New Task")
+                            }
+                        }
+                        AppModule.IDEAS -> {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        prefillIdeaText = ""
+                                        showNewIdeaSheet = true
+                                    },
+                                    containerColor = colors.bgSurface,
+                                    contentColor = colors.textPrimary,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Type Idea", modifier = Modifier.size(19.dp))
+                                }
+                                FloatingActionButton(
+                                    onClick = { launchVoiceRecorder() },
+                                    containerColor = colors.accentIdeas,
+                                    contentColor = Color.White,
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Mic, contentDescription = "Record Voice Idea")
+                                }
+                            }
+                        }
+                        AppModule.COMMONPLACE -> {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (cpFabMenuOpen) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.bgSurface,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        shadowElevation = 4.dp,
+                                        modifier = Modifier.clickable {
+                                            cpFabMenuOpen = false
+                                            launchOcrCamera()
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DocumentScanner, contentDescription = null, tint = colors.accentCommonplace, modifier = Modifier.size(18.dp))
+                                            Text("Scan Page (OCR)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.bgSurface,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        shadowElevation = 4.dp,
+                                        modifier = Modifier.clickable {
+                                            cpFabMenuOpen = false
+                                            prefillCpText = ""
+                                            prefillCpPoem = false
+                                            showNewCpSheet = true
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accentCommonplace, modifier = Modifier.size(18.dp))
+                                            Text("Type Passage", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.bgSurface,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        shadowElevation = 4.dp,
+                                        modifier = Modifier.clickable {
+                                            cpFabMenuOpen = false
+                                            prefillCpText = ""
+                                            prefillCpPoem = true
+                                            showNewCpSheet = true
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.FormatQuote, contentDescription = null, tint = colors.accentCommonplace, modifier = Modifier.size(18.dp))
+                                            Text("Add Poem", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                        }
+                                    }
+                                }
+                                FloatingActionButton(
+                                    onClick = { cpFabMenuOpen = !cpFabMenuOpen },
+                                    containerColor = colors.accentCommonplace,
+                                    contentColor = Color.White,
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Icon(
+                                        if (cpFabMenuOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                                        contentDescription = "Add Commonplace"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = colors.bgSurface, tonalElevation = 0.dp) {
+                        val tabs = listOf(
+                            Triple(AppModule.TASKS, "Tasks", Icons.Rounded.CheckCircleOutline),
+                            Triple(AppModule.IDEAS, "Ideas", Icons.Rounded.Lightbulb),
+                            Triple(AppModule.COMMONPLACE, "Commonplace", Icons.Rounded.MenuBook)
+                        )
+                        tabs.forEach { (mod, label, icon) ->
+                            val selected = currentTab == mod
+                            val modAccent = colors.accentFor(mod)
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    currentTab = mod
+                                    cpFabMenuOpen = false
+                                },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label, fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = modAccent,
+                                    selectedTextColor = modAccent,
+                                    indicatorColor = modAccent.copy(alpha = 0.14f),
+                                    unselectedIconColor = colors.textSecondary,
+                                    unselectedTextColor = colors.textSecondary
+                                )
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    when (currentTab) {
+                        AppModule.TASKS -> TasksFeed(
+                            tasks = tasks,
+                            categories = taskCats,
+                            selectedCatId = selectedTaskCat,
+                            onToggleTask = viewModel::toggleTask,
+                            onEditTask = { editingTask = it },
+                            onUncheckCompleted = { viewModel.uncheckCompleted(selectedTaskCat) },
+                            onClearCompleted = { viewModel.clearCompleted(selectedTaskCat) }
+                        )
+                        AppModule.IDEAS -> IdeasFeed(
+                            ideas = ideas,
+                            categories = ideaCats,
+                            selectedCatId = selectedIdeaCat,
+                            showArchived = showArchivedIdeas,
+                            playingIdeaId = playingIdeaId,
+                            onToggleShowArchived = { showArchivedIdeas = !showArchivedIdeas },
+                            onTogglePlay = viewModel::togglePlayIdeaAudio,
+                            onOpenIdea = { activeIdeaId = it.id }
+                        )
+                        AppModule.COMMONPLACE -> CommonplaceFeed(
+                            entries = commonplace,
+                            selectedCatId = selectedCpCat,
+                            onOpenEntry = { activeCpId = it.entry.id }
+                        )
+                    }
+                }
+            }
+
+            // ---- Bottom Sheets ----
+            if (showNewTaskSheet || editingTask != null) {
+                TaskEditorSheet(
+                    existing = editingTask,
+                    categories = taskCats,
+                    defaultCatId = selectedTaskCat ?: taskCats.firstOrNull()?.id,
+                    onDismiss = {
+                        showNewTaskSheet = false
+                        editingTask = null
+                    },
+                    onSave = { entity, keepOpen ->
+                        viewModel.saveTask(entity)
+                        if (!keepOpen) {
+                            showNewTaskSheet = false
+                            editingTask = null
+                        }
+                    },
+                    onDelete = {
+                        viewModel.deleteTask(it)
+                        showNewTaskSheet = false
+                        editingTask = null
+                    }
+                )
+            }
+
+            if (showVoiceRecorder) {
+                VoiceRecorderSheet(
+                    categories = ideaCats,
+                    defaultCatId = selectedIdeaCat ?: ideaCats.firstOrNull()?.id,
+                    whisperReady = whisperReady,
+                    onDismiss = { showVoiceRecorder = false },
+                    onSave = { path, dur, catId, note ->
+                        showVoiceRecorder = false
+                        viewModel.saveVoiceIdea(path, dur, catId, note)
+                    }
+                )
+            }
+
+            if (showNewIdeaSheet) {
+                NewIdeaSheet(
+                    initialText = prefillIdeaText,
+                    categories = ideaCats,
+                    defaultCatId = selectedIdeaCat ?: ideaCats.firstOrNull()?.id,
+                    onDismiss = { showNewIdeaSheet = false },
+                    onSave = { text, catId ->
+                        viewModel.saveIdea(IdeaEntity(text = text, categoryId = catId))
+                        showNewIdeaSheet = false
+                    }
+                )
+            }
+
+            if (showNewCpSheet || editingCp != null) {
+                CommonplaceEditorSheet(
+                    existing = editingCp,
+                    initialText = prefillCpText,
+                    initialIsPoem = prefillCpPoem,
+                    categories = cpCats,
+                    defaultTagId = selectedCpCat,
+                    onDismiss = {
+                        showNewCpSheet = false
+                        editingCp = null
+                    },
+                    onSave = { entity, tagIds ->
+                        viewModel.saveCommonplace(entity, tagIds)
+                        showNewCpSheet = false
+                        editingCp = null
+                    }
+                )
+            }
+
+            // ---- Full-Screen Overlays ----
+            val activeIdea = activeIdeaId?.let { id -> ideas.find { it.id == id } }
+            if (activeIdea != null) {
+                IdeaDetailScreen(
+                    idea = activeIdea,
+                    categories = ideaCats,
+                    isPlaying = playingIdeaId == activeIdea.id,
+                    whisperReady = whisperReady,
+                    onTogglePlay = { viewModel.togglePlayIdeaAudio(activeIdea) },
+                    onRewind10s = viewModel::rewindPlaying10s,
+                    onTranscribeNow = { viewModel.transcribeIdea(activeIdea) },
+                    onDeleteAudio = { viewModel.deleteIdeaAudio(activeIdea) },
+                    onBack = { activeIdeaId = null },
+                    onSave = { updated ->
+                        viewModel.saveIdea(updated)
+                        activeIdeaId = null
+                    },
+                    onToggleArchive = {
+                        viewModel.toggleArchiveIdea(activeIdea)
+                        activeIdeaId = null
+                    },
+                    onPromoteToTask = {
+                        viewModel.promoteIdeaToTask(activeIdea)
+                        activeIdeaId = null
+                    },
+                    onDelete = {
+                        viewModel.deleteIdea(activeIdea)
+                        activeIdeaId = null
+                    }
+                )
+            }
+
+            val activeCp = activeCpId?.let { id -> commonplace.find { it.entry.id == id } }
+            if (activeCp != null) {
+                CommonplaceReaderScreen(
+                    item = activeCp,
+                    onBack = { activeCpId = null },
+                    onCycleFont = viewModel::cycleFontScale,
+                    onEdit = {
+                        editingCp = activeCp
+                        activeCpId = null
+                    },
+                    onDelete = {
+                        viewModel.deleteCommonplace(activeCp.entry)
+                        activeCpId = null
+                    }
+                )
+            }
+
+            if (ocrBlocks != null) {
+                OcrSelectionScreen(
+                    blocks = ocrBlocks!!,
+                    onCancel = { ocrBlocks = null },
+                    onRetake = {
+                        ocrBlocks = null
+                        launchOcrCamera()
+                    },
+                    onExtract = { extracted, isPoem ->
+                        ocrBlocks = null
+                        prefillCpText = extracted
+                        prefillCpPoem = isPoem
+                        showNewCpSheet = true
+                    }
+                )
+            }
+
+            if (showSearch) {
+                GlobalSearchScreen(
+                    tasks = tasks,
+                    ideas = ideas,
+                    commonplace = commonplace,
+                    onClose = { showSearch = false },
+                    onSelectTask = { t ->
+                        showSearch = false
+                        currentTab = AppModule.TASKS
+                        editingTask = t
+                    },
+                    onSelectIdea = { i ->
+                        showSearch = false
+                        currentTab = AppModule.IDEAS
+                        activeIdeaId = i.id
+                    },
+                    onSelectCommonplace = { c ->
+                        showSearch = false
+                        currentTab = AppModule.COMMONPLACE
+                        activeCpId = c.entry.id
+                    }
+                )
+            }
+
+            if (showSettings) {
+                SettingsScreen(
+                    userPrefs = userPrefs,
+                    allCategories = allCategories,
+                    initialModule = currentTab,
+                    whisperReady = whisperReady,
+                    whisperProgress = whisperProgress,
+                    whisperStatus = whisperStatus,
+                    onDownloadWhisper = viewModel::downloadWhisperModel,
+                    onDeleteWhisper = viewModel::deleteWhisperModel,
+                    onPickBackupFolder = viewModel::setBackupFolder,
+                    onToggleWeeklyBackup = viewModel::setWeeklyAutoBackup,
+                    onBackupNow = viewModel::backupToFolderNow,
+                    onExportJson = viewModel::exportJsonToUri,
+                    onExportMarkdown = viewModel::exportMarkdownToUri,
+                    onRestoreJson = viewModel::restoreJsonFromUri,
+                    onBack = { showSettings = false },
+                    onToggleDark = viewModel::setDarkMode,
+                    onSetFontScale = viewModel::setFontScale,
+                    onAddCategory = viewModel::addCategory,
+                    onUpdateCategory = viewModel::updateCategory,
+                    onMoveCategory = viewModel::moveCategory,
+                    onDeleteCategory = viewModel::deleteCategory
+                )
+            }
+
+            // Android Share Sheet routing dialog
+            if (pendingShareText != null) {
+                AlertDialog(
+                    onDismissRequest = { pendingShareText = null },
+                    containerColor = colors.bgSurface,
+                    title = { Text("Save Shared Text to Locus", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Text(
+                            text = pendingShareText!!.take(220),
+                            color = colors.textSecondary,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            prefillCpText = pendingShareText!!
+                            prefillCpPoem = false
+                            pendingShareText = null
+                            currentTab = AppModule.COMMONPLACE
+                            showNewCpSheet = true
+                        }) {
+                            Text("Commonplace", color = colors.accentCommonplace, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            prefillIdeaText = pendingShareText!!
+                            pendingShareText = null
+                            currentTab = AppModule.IDEAS
+                            showNewIdeaSheet = true
+                        }) {
+                            Text("Ideas", color = colors.accentIdeas, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryFilterChip(
+    label: String,
+    colorHex: String?,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    Surface(
+        shape = CircleShape,
+        color = if (selected) accent.copy(alpha = 0.14f) else colors.bgSurface,
+        border = BorderStroke(1.dp, if (selected) accent else colors.border),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (!colorHex.isNullOrBlank()) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(parseHexColor(colorHex)))
+            }
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) accent else colors.textSecondary
+            )
+        }
+    }
+}
+
+/* ============================================================================
+   MODULE 1: TASKS FEED & EDITOR
+   ============================================================================ */
+
+@Composable
+private fun TasksFeed(
+    tasks: List<TaskEntity>,
+    categories: List<CategoryEntity>,
+    selectedCatId: Long?,
+    onToggleTask: (TaskEntity) -> Unit,
+    onEditTask: (TaskEntity) -> Unit,
+    onUncheckCompleted: () -> Unit,
+    onClearCompleted: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val catMap = remember(categories) { categories.associateBy { it.id } }
+    val activeCat = selectedCatId?.let { catMap[it] }
+    val isShopping = activeCat?.shoppingMode == true
+
+    val filtered = remember(tasks, selectedCatId) {
+        tasks.filter { selectedCatId == null || it.categoryId == selectedCatId }
+    }
+    val pending = remember(filtered) { filtered.filter { !it.completed } }
+    val completed = remember(filtered) { filtered.filter { it.completed } }
+    var completedExpanded by remember { mutableStateOf(true) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (isShopping) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accentTasks.copy(alpha = 0.13f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Shopping List Mode · Due dates hidden", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accentTasks)
+                        Text("Rapid add", fontSize = 11.5.sp, color = colors.accentTasks)
+                    }
+                }
+            }
+        }
+
+        if (pending.isEmpty() && completed.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    Text("No tasks here yet. Tap + to add one.", color = colors.textMuted, fontSize = 14.sp)
+                }
+            }
+        } else {
+            if (pending.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.bgSurface,
+                        border = BorderStroke(1.dp, colors.border)
+                    ) {
+                        Column {
+                            pending.forEachIndexed { idx, task ->
+                                val taskCat = task.categoryId?.let { catMap[it] }
+                                TaskRowItem(
+                                    task = task,
+                                    category = taskCat,
+                                    hideDue = isShopping || taskCat?.shoppingMode == true,
+                                    onToggle = { onToggleTask(task) },
+                                    onClick = { onEditTask(task) }
+                                )
+                                if (idx < pending.lastIndex) HorizontalDivider(color = colors.border)
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                        Text("All items checked off!", color = colors.textMuted, fontSize = 14.sp)
+                    }
+                }
+            }
+
+            if (completed.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${if (completedExpanded) "▾" else "▸"} Completed (${completed.size})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary,
+                            modifier = Modifier.clickable { completedExpanded = !completedExpanded }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (isShopping) {
+                                Text(
+                                    "Uncheck All",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentTasks,
+                                    modifier = Modifier.clickable(onClick = onUncheckCompleted)
+                                )
+                            }
+                            Text(
+                                "Clear",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.danger,
+                                modifier = Modifier.clickable(onClick = onClearCompleted)
+                            )
+                        }
+                    }
+                }
+
+                if (completedExpanded) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.bgSurface,
+                            border = BorderStroke(1.dp, colors.border)
+                        ) {
+                            Column {
+                                completed.forEachIndexed { idx, task ->
+                                    val taskCat = task.categoryId?.let { catMap[it] }
+                                    TaskRowItem(
+                                        task = task,
+                                        category = taskCat,
+                                        hideDue = isShopping || taskCat?.shoppingMode == true,
+                                        onToggle = { onToggleTask(task) },
+                                        onClick = { onEditTask(task) }
+                                    )
+                                    if (idx < completed.lastIndex) HorizontalDivider(color = colors.border)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskRowItem(
+    task: TaskEntity,
+    category: CategoryEntity?,
+    hideDue: Boolean,
+    onToggle: () -> Unit,
+    onClick: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+    val dueInfo = if (!hideDue) formatDueDate(task.dueDateEpochDay) else null
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(23.dp)
+                .clip(CircleShape)
+                .background(if (task.completed) colors.accentTasks else Color.Transparent)
+                .border(1.8.dp, if (task.completed) colors.accentTasks else colors.textMuted, CircleShape)
+                .clickable(onClick = onToggle),
+            contentAlignment = Alignment.Center
+        ) {
+            if (task.completed) {
+                Icon(Icons.Rounded.Check, contentDescription = "Completed", tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
+
+        if (category != null) {
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(parseHexColor(category.colorHex)))
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = task.title,
+                fontSize = (14.5 * scale).sp,
+                fontWeight = FontWeight.Medium,
+                color = if (task.completed) colors.textMuted else colors.textPrimary,
+                textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!hideDue && task.recurrence != RecurrenceRule.NONE) {
+                Text(
+                    text = "↻ ${formatRecurrenceLabel(task.recurrence, task.recurrenceInterval)}",
+                    fontSize = (11.5 * scale).sp,
+                    color = colors.accentTasks,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        if (dueInfo != null) {
             Text(
                 text = dueInfo.first,
                 fontSize = (12 * scale).sp,

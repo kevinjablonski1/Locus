@@ -9,10 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,13 +35,8 @@ import com.locus.app.ui.theme.LocusTheme
 import com.locus.app.ui.theme.parseHexColor
 import kotlinx.coroutines.launch
 
-/**
- * Floating Widget Settings dialog for the Locus Tasks widget.
- * Opens either from the ⚙ icon on the widget or via Pixel's long-press widget Edit action.
- */
 class TaskWidgetConfigActivity : ComponentActivity() {
 
-    @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -54,7 +46,10 @@ class TaskWidgetConfigActivity : ComponentActivity() {
         ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
 
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+            setResult(
+                Activity.RESULT_CANCELED,
+                Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+            )
         }
 
         val db = LocusDatabase.getInstance(this)
@@ -62,33 +57,23 @@ class TaskWidgetConfigActivity : ComponentActivity() {
 
         setContent {
             val userPrefs by prefs.userPrefs.collectAsStateWithLifecycle(initialValue = UserPrefs())
-            val allCats by db.categoryDao().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
-            val selectedCatId by prefs.widgetTaskCategoryId.collectAsStateWithLifecycle(initialValue = null)
-            val textSize by prefs.widgetTaskTextSize.collectAsStateWithLifecycle(initialValue = WidgetTextSize.MEDIUM)
-            val themeMode by prefs.widgetTaskTheme.collectAsStateWithLifecycle(initialValue = WidgetThemeMode.MATCH_APP)
-            val taskCats = remember(allCats) { allCats.filter { it.module == AppModule.TASKS } }
+            val taskCats by db.categoryDao().observeByModule(AppModule.TASKS).collectAsStateWithLifecycle(initialValue = emptyList())
+            val savedCatId by prefs.widgetTaskCategoryId.collectAsStateWithLifecycle(initialValue = null)
+            val savedTextSize by prefs.widgetTaskTextSize.collectAsStateWithLifecycle(initialValue = WidgetTextSize.MEDIUM)
+            val savedTheme by prefs.widgetTaskTheme.collectAsStateWithLifecycle(initialValue = WidgetThemeMode.MATCH_APP)
+
+            var selectedCatId by remember(savedCatId) { mutableStateOf(savedCatId) }
+            var selectedTextSize by remember(savedTextSize) { mutableStateOf(savedTextSize) }
+            var selectedTheme by remember(savedTheme) { mutableStateOf(savedTheme) }
             val scope = rememberCoroutineScope()
 
-            LocusTheme(
-                darkTheme = userPrefs.darkMode,
-                fontScale = userPrefs.fontScale,
-                activeModule = AppModule.TASKS
-            ) {
+            LocusTheme(darkTheme = userPrefs.darkMode, fontScale = userPrefs.fontScale.multiplier) {
                 val colors = LocalLocusColors.current
-                val previewDark = when (themeMode) {
-                    WidgetThemeMode.DARK -> true
-                    WidgetThemeMode.LIGHT -> false
-                    WidgetThemeMode.MATCH_APP -> userPrefs.darkMode
-                }
-
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { finish() }
+                        .clickable { finish() }
                         .padding(20.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -96,20 +81,15 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                         shape = RoundedCornerShape(24.dp),
                         color = colors.bgSurface,
                         border = BorderStroke(1.dp, colors.border),
-                        shadowElevation = 12.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {}
+                            .clickable(enabled = false) {}
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                                .padding(20.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Text(
                                 text = "Tasks Widget Settings",
@@ -118,183 +98,167 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                                 color = colors.textPrimary
                             )
 
-                            // Live preview of text size & theme
+                            // Text Size
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Text Size", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                Text(selectedTextSize.fullLabel, fontSize = 12.sp, color = colors.textMuted)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                WidgetTextSize.entries.forEach { size ->
+                                    val sel = selectedTextSize == size
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                        modifier = Modifier.weight(1f).clickable { selectedTextSize = size }
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                size.shortLabel,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) colors.accentTasks else colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Live Preview
+                            val previewDark = when (selectedTheme) {
+                                WidgetThemeMode.DARK -> true
+                                WidgetThemeMode.LIGHT -> false
+                                WidgetThemeMode.MATCH_APP -> userPrefs.darkMode
+                            }
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (previewDark) Color(0xFF1A1917) else Color(0xFFFAF9F6),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (previewDark) Color(0xFF252420) else Color(0xFFFFFFFF),
                                 border = BorderStroke(1.dp, colors.border),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "PREVIEW (${textSize.fullLabel})",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (previewDark) Color(0xFF6EA37D) else Color(0xFF5A7D6C)
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (previewDark) Color(0xFF252420) else Color.White,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text("○", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.accentTasks)
-                                            Text(
-                                                text = "Pick up coffee beans",
-                                                fontSize = textSize.sp.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (previewDark) Color(0xFFEAE7E1) else Color(0xFF1F1E1C),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = "Today",
-                                                fontSize = (textSize.sp - 3f).coerceAtLeast(10.5f).sp,
-                                                color = if (previewDark) Color(0xFF9C9890) else Color(0xFF6B6863)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Text Size selector
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Text Size", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    WidgetTextSize.entries.forEach { opt ->
-                                        val selected = textSize == opt
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
-                                            border = BorderStroke(1.dp, if (selected) colors.accentTasks else colors.border),
-                                            modifier = Modifier.weight(1f).clickable {
-                                                scope.launch {
-                                                    prefs.setWidgetTaskTextSize(opt)
-                                                    refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
-                                                }
-                                            }
-                                        ) {
-                                            Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = opt.shortLabel,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (selected) colors.accentTasks else colors.textSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Widget Theme selector
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Widget Theme", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    WidgetThemeMode.entries.forEach { mode ->
-                                        val selected = themeMode == mode
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
-                                            border = BorderStroke(1.dp, if (selected) colors.accentTasks else colors.border),
-                                            modifier = Modifier.weight(1f).clickable {
-                                                scope.launch {
-                                                    prefs.setWidgetTaskTheme(mode)
-                                                    refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
-                                                }
-                                            }
-                                        ) {
-                                            Box(modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = mode.label,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (selected) colors.accentTasks else colors.textSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Category selector
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Category", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    val allSelected = selectedCatId == null
+                                    Text("○", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.accentTasks)
+                                    Text(
+                                        text = "Pick up coffee beans",
+                                        fontSize = selectedTextSize.sp.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (previewDark) Color(0xFFEAE7E1) else Color(0xFF1F1E1C)
+                                    )
+                                }
+                            }
+
+                            // Theme Mode
+                            Text("Widget Theme", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                WidgetThemeMode.entries.forEach { mode ->
+                                    val sel = selectedTheme == mode
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                        modifier = Modifier.weight(1f).clickable { selectedTheme = mode }
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                mode.label,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) colors.accentTasks else colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Category
+                            Text("Category to Display", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val allSel = selectedCatId == null
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (allSel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                    border = BorderStroke(1.dp, if (allSel) colors.accentTasks else colors.border),
+                                    modifier = Modifier.clickable { selectedCatId = null }
+                                ) {
+                                    Text(
+                                        "All Tasks",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (allSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (allSel) colors.accentTasks else colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                taskCats.forEach { cat ->
+                                    val sel = selectedCatId == cat.id
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (allSelected) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
-                                        border = BorderStroke(1.dp, if (allSelected) colors.accentTasks else colors.border),
-                                        modifier = Modifier.clickable {
-                                            scope.launch {
-                                                prefs.setWidgetTaskCategoryId(null)
-                                                refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
-                                            }
-                                        }
+                                        color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
+                                        border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
+                                        modifier = Modifier.clickable { selectedCatId = cat.id }
                                     ) {
-                                        Text(
-                                            text = "All Tasks",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (allSelected) colors.accentTasks else colors.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                        )
-                                    }
-
-                                    taskCats.forEach { cat ->
-                                        val sel = selectedCatId == cat.id
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (sel) colors.accentTasks.copy(alpha = 0.16f) else colors.bgSurfaceAlt,
-                                            border = BorderStroke(1.dp, if (sel) colors.accentTasks else colors.border),
-                                            modifier = Modifier.clickable {
-                                                scope.launch {
-                                                    prefs.setWidgetTaskCategoryId(cat.id)
-                                                    refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
-                                                }
-                                            }
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(parseHexColor(cat.colorHex))
-                                                )
-                                                Text(
-                                                    text = cat.name,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (sel) colors.accentTasks else colors.textSecondary
-                                                )
-                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(parseHexColor(cat.colorHex))
+                                            )
+                                            Text(
+                                                cat.name,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (sel) colors.accentTasks else colors.textSecondary
+                                            )
                                         }
                                     }
                                 }
                             }
 
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
-                                        finish()
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Done")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { finish() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Cancel")
+                                }
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            prefs.setWidgetTaskCategoryId(selectedCatId)
+                                            prefs.setWidgetTaskTextSize(selectedTextSize)
+                                            prefs.setWidgetTaskTheme(selectedTheme)
+                                            refreshAllLocusWidgets(this@TaskWidgetConfigActivity)
+                                            if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                                                setResult(
+                                                    Activity.RESULT_OK,
+                                                    Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                                                )
+                                            }
+                                            finish()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1.3f)
+                                ) {
+                                    Text("Save")
+                                }
                             }
                         }
                     }
