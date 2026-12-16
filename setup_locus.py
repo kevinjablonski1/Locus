@@ -153,8 +153,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.3.3"
+        versionCode = 9
+        versionName = "0.3.5"
     }
 
     signingConfigs {
@@ -234,6 +234,9 @@ dependencies {
 
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // Android Auto (One-tap Record Idea on car dashboard)
+    implementation("androidx.car.app:app:1.4.0")
 
     // On-device Whisper via Sherpa-ONNX (downloaded into app/libs/ during CI build)
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
@@ -338,9 +341,32 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
+
+        <!-- Android Auto: One-tap Record Idea on Car Dashboard -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="1" />
+        <service
+            android:name=".car.LocusCarAppService"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.POI" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>
+"""
+
+FILES["app/src/main/res/xml/automotive_app_desc.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+<automotiveApp>
+    <uses name="template" />
+</automotiveApp>
 """
 
 FILES["app/src/main/res/xml/file_paths.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
@@ -1236,8 +1262,9 @@ class CycleWidgetTaskCategoryCallback : ActionCallback {
         withContext(Dispatchers.IO) {
             val db = LocusDatabase.getInstance(context)
             val prefs = LocusPreferences(context)
-            val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
-            val cycleList: List<Long?> = listOf(null) + taskCats.map { it.id }
+            val shoppingCats = db.categoryDao().getAllSnapshot()
+                .filter { it.module == AppModule.TASKS && it.shoppingMode }
+            val cycleList: List<Long?> = listOf(null) + shoppingCats.map { it.id }
             val current = prefs.getWidgetTaskCategoryId()
             val idx = cycleList.indexOf(current)
             val next = cycleList[(idx + 1).coerceAtLeast(0) % cycleList.size]
@@ -1290,13 +1317,17 @@ class LocusTasksWidget : GlanceAppWidget() {
             }
 
             val taskCats = allCats.filter { it.module == AppModule.TASKS }
+            val shoppingCats = taskCats.filter { it.shoppingMode }
             val catMap = taskCats.associateBy { it.id }
-            val activeCat = taskCats.find { it.id == selectedCatId }
+            val activeCat = shoppingCats.find { it.id == selectedCatId }
             val catLabel = activeCat?.name ?: "All Tasks"
             val effectiveCatId = activeCat?.id
-            val pendingTasks = allTasks
-                .filter { effectiveCatId == null || it.categoryId == effectiveCatId }
-                .filter { !it.completed }
+            val todayEpoch = LocalDate.now().toEpochDay()
+            val pendingTasks = if (effectiveCatId == null) {
+                allTasks.filter { !it.completed && it.dueDateEpochDay != null && it.dueDateEpochDay <= todayEpoch }
+            } else {
+                allTasks.filter { !it.completed && it.categoryId == effectiveCatId }
+            }
 
             val openTasksIntent = Intent(context, MainActivity::class.java).apply {
                 action = MainActivity.ACTION_OPEN_TASKS
@@ -1466,7 +1497,7 @@ private fun TasksWidgetContent(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = "All clear in $categoryLabel · Tap + to add",
+                        text = if (activeCategory == null) "No tasks due today" else "All clear in $categoryLabel · Tap + to add",
                         style = TextStyle(color = textMuted, fontSize = titleSp)
                     )
                 }
@@ -1480,8 +1511,13 @@ private fun TasksWidgetContent(
                         val taskCat = task.categoryId?.let { catMap[it] }
                         val rowAccentColor = parseWidgetColor(taskCat?.colorHex, accentColor)
                         val rowAccent = ColorProvider(rowAccentColor)
-                        val hideDue = activeCategory?.shoppingMode == true || taskCat?.shoppingMode == true
-                        val dueInfo = if (!hideDue) formatWidgetDue(task.dueDateEpochDay) else null
+                        val isShoppingView = activeCategory?.shoppingMode == true || taskCat?.shoppingMode == true
+                        val rawDue = if (!isShoppingView) formatWidgetDue(task.dueDateEpochDay) else null
+                        val dueInfo = if (activeCategory == null) {
+                            rawDue?.takeIf { it.second }
+                        } else {
+                            rawDue
+                        }
 
                         Column(modifier = GlanceModifier.fillMaxWidth()) {
                             Row(
@@ -1753,7 +1789,12 @@ class TaskWidgetConfigActivity : ComponentActivity() {
             val savedTextSize by prefs.widgetTaskTextSize.collectAsStateWithLifecycle(initialValue = WidgetTextSize.MEDIUM)
             val savedTheme by prefs.widgetTaskTheme.collectAsStateWithLifecycle(initialValue = WidgetThemeMode.MATCH_APP)
 
-            var selectedCatId by remember(savedCatId) { mutableStateOf(savedCatId) }
+            val shoppingCats = remember(taskCats) { taskCats.filter { it.shoppingMode } }
+            val validSavedCatId = remember(savedCatId, shoppingCats) {
+                if (shoppingCats.any { it.id == savedCatId }) savedCatId else null
+            }
+
+            var selectedCatId by remember(validSavedCatId) { mutableStateOf(validSavedCatId) }
             var selectedTextSize by remember(savedTextSize) { mutableStateOf(savedTextSize) }
             var selectedTheme by remember(savedTheme) { mutableStateOf(savedTheme) }
             val scope = rememberCoroutineScope()
@@ -1868,8 +1909,8 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                                 }
                             }
 
-                            // Category
-                            Text("Category to Display", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            // List to Display (All Tasks due today, or any Shopping List)
+                            Text("List to Display", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
                             @OptIn(ExperimentalLayoutApi::class)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1883,14 +1924,14 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                                     modifier = Modifier.clickable { selectedCatId = null }
                                 ) {
                                     Text(
-                                        "All Tasks",
+                                        "All Tasks (Due Today)",
                                         fontSize = 12.5.sp,
                                         fontWeight = if (allSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (allSel) colors.accentTasks else colors.textSecondary,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                     )
                                 }
-                                taskCats.forEach { cat ->
+                                shoppingCats.forEach { cat ->
                                     val sel = selectedCatId == cat.id
                                     Surface(
                                         shape = CircleShape,
@@ -1956,6 +1997,248 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+"""
+
+# ==============================================================================
+# 4A2. ANDROID AUTO: ONE-TAP "RECORD IDEA" CAR DASHBOARD SCREEN
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/car/LocusCarAppService.kt"] = r"""package com.locus.app.car
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.car.app.CarAppService
+import androidx.car.app.CarContext
+import androidx.car.app.CarToast
+import androidx.car.app.Screen
+import androidx.car.app.Session
+import androidx.car.app.model.Action
+import androidx.car.app.model.CarColor
+import androidx.car.app.model.CarIcon
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.Template
+import androidx.car.app.validation.HostValidator
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.locus.app.R
+import com.locus.app.audio.WavAudioRecorder
+import com.locus.app.audio.WhisperEngine
+import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.IdeaEntity
+import com.locus.app.data.local.LocusDatabase
+import com.locus.app.data.local.TranscriptionStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Minimal Android Auto CarAppService exposing a single-tap "Record Idea" screen.
+ * Saves 16 kHz WAV memos straight to Room and transcribes offline with Whisper small.en.
+ */
+class LocusCarAppService : CarAppService() {
+
+    override fun createHostValidator(): HostValidator {
+        // Allows sideloaded personal APK when Unknown Sources is enabled in Android Auto
+        return HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
+    }
+
+    override fun onCreateSession(): Session {
+        return object : Session() {
+            override fun onCreateScreen(intent: Intent): Screen {
+                return LocusCarRecordScreen(carContext)
+            }
+        }
+    }
+}
+
+private class LocusCarRecordScreen(carContext: CarContext) : Screen(carContext) {
+
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var recorder: WavAudioRecorder? = null
+    private var timerJob: Job? = null
+    private var isRecording: Boolean = false
+    private var elapsedSec: Int = 0
+    private var statusMessage: String = "Tap below to record a voice idea hands-free."
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                timerJob?.cancel()
+                if (isRecording) {
+                    recorder?.cancel()
+                    isRecording = false
+                }
+                uiScope.cancel()
+            }
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        val micIcon = CarIcon.Builder(
+            IconCompat.createWithResource(carContext, R.drawable.ic_qs_mic)
+        ).setTint(if (isRecording) CarColor.RED else CarColor.PRIMARY).build()
+
+        return if (isRecording) {
+            val stopAction = Action.Builder()
+                .setTitle("Stop & Save")
+                .setBackgroundColor(CarColor.RED)
+                .setOnClickListener { stopAndSaveRecording() }
+                .build()
+
+            val cancelAction = Action.Builder()
+                .setTitle("Cancel")
+                .setOnClickListener { cancelRecording() }
+                .build()
+
+            MessageTemplate.Builder("Listening · ${formatCarSeconds(elapsedSec)}\nTap Stop & Save when finished.")
+                .setTitle("Recording Idea")
+                .setHeaderAction(Action.APP_ICON)
+                .setIcon(micIcon)
+                .addAction(stopAction)
+                .addAction(cancelAction)
+                .build()
+        } else {
+            val recordAction = Action.Builder()
+                .setTitle("Record Idea")
+                .setBackgroundColor(CarColor.PRIMARY)
+                .setOnClickListener { startRecording() }
+                .build()
+
+            MessageTemplate.Builder(statusMessage)
+                .setTitle("Locus")
+                .setHeaderAction(Action.APP_ICON)
+                .setIcon(micIcon)
+                .addAction(recordAction)
+                .build()
+        }
+    }
+
+    private fun startRecording() {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            carContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasPerm) {
+            statusMessage = "Open Locus on your phone once and allow microphone access."
+            CarToast.makeText(carContext, "Microphone permission needed on phone", CarToast.LENGTH_LONG).show()
+            invalidate()
+            return
+        }
+
+        val rec = WavAudioRecorder(carContext)
+        if (!rec.start()) {
+            statusMessage = "Could not access microphone. Try again."
+            invalidate()
+            return
+        }
+
+        recorder = rec
+        isRecording = true
+        elapsedSec = 0
+        timerJob?.cancel()
+        timerJob = uiScope.launch {
+            while (isActive && isRecording) {
+                delay(1000)
+                elapsedSec++
+                invalidate()
+            }
+        }
+        invalidate()
+    }
+
+    private fun cancelRecording() {
+        timerJob?.cancel()
+        recorder?.cancel()
+        recorder = null
+        isRecording = false
+        statusMessage = "Recording cancelled. Tap below to record an idea."
+        invalidate()
+    }
+
+    private fun stopAndSaveRecording() {
+        timerJob?.cancel()
+        val saved = recorder?.stopAndSave()
+        recorder = null
+        isRecording = false
+
+        if (saved == null) {
+            statusMessage = "Could not save recording. Tap to try again."
+            invalidate()
+            return
+        }
+
+        val (relativePath, durationSec) = saved
+        val appCtx = carContext.applicationContext
+        val whisperReady = WhisperEngine.isModelReady(appCtx)
+
+        statusMessage = if (whisperReady) {
+            "Saved (${formatCarSeconds(durationSec)}). Transcribing offline…"
+        } else {
+            "Voice memo saved (${formatCarSeconds(durationSec)}) to Ideas."
+        }
+        CarToast.makeText(carContext, "Idea saved", CarToast.LENGTH_SHORT).show()
+        invalidate()
+
+        backgroundScope.launch {
+            val db = LocusDatabase.getInstance(appCtx)
+            val ideaCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.IDEAS }
+            val inboxCatId = ideaCats.find { it.name.equals("Inbox", ignoreCase = true) }?.id
+                ?: ideaCats.firstOrNull()?.id
+
+            val initialText = if (whisperReady) {
+                "Transcribing car voice memo offline…"
+            } else {
+                "Car voice memo (${durationSec}s)"
+            }
+            val ideaId = db.ideaDao().upsert(
+                IdeaEntity(
+                    text = initialText,
+                    categoryId = inboxCatId,
+                    audioFilePath = relativePath,
+                    audioDurationSec = durationSec,
+                    transcriptionStatus = if (whisperReady) TranscriptionStatus.PENDING else TranscriptionStatus.NONE
+                )
+            )
+
+            if (whisperReady) {
+                val res = WhisperEngine.transcribeWav(appCtx, relativePath)
+                val current = db.ideaDao().getAllSnapshot().find { it.id == ideaId }
+                if (current != null) {
+                    res.onSuccess { transcript ->
+                        val finalText = transcript.ifBlank { current.text }
+                        db.ideaDao().upsert(
+                            current.copy(text = finalText, transcriptionStatus = TranscriptionStatus.DONE)
+                        )
+                        uiScope.launch {
+                            if (!isRecording) {
+                                statusMessage = "Transcribed & saved to Ideas.\nTap below to record another."
+                                invalidate()
+                            }
+                        }
+                    }.onFailure {
+                        db.ideaDao().upsert(current.copy(transcriptionStatus = TranscriptionStatus.FAILED))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun formatCarSeconds(sec: Int): String {
+        val s = sec.coerceAtLeast(0)
+        return "%d:%02d".format(s / 60, s % 60)
     }
 }
 """
@@ -2744,6 +3027,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
+data class ToastEvent(
+    val message: String,
+    val canUndoTask: Boolean = false,
+    val id: Long = System.nanoTime()
+)
+
 class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val db = LocusDatabase.getInstance(appContext)
@@ -2776,17 +3065,18 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val _whisperStatus = MutableStateFlow("")
     val whisperStatus: StateFlow<String> = _whisperStatus.asStateFlow()
 
-    private val _toastMessage = MutableStateFlow<String?>(null)
-    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+    private val _toastEvent = MutableStateFlow<ToastEvent?>(null)
+    val toastEvent: StateFlow<ToastEvent?> = _toastEvent.asStateFlow()
 
+    private var lastToggledTaskSnapshot: TaskEntity? = null
     private var mediaPlayer: MediaPlayer? = null
 
     fun clearToast() {
-        _toastMessage.value = null
+        _toastEvent.value = null
     }
 
-    private fun showToast(msg: String) {
-        _toastMessage.value = msg
+    private fun showToast(msg: String, canUndoTask: Boolean = false) {
+        _toastEvent.value = ToastEvent(message = msg, canUndoTask = canUndoTask)
     }
 
     private fun refreshWidgets() {
@@ -2858,8 +3148,36 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTask(task: TaskEntity) = viewModelScope.launch {
+        val checkingOff = !task.completed
+        if (checkingOff) {
+            lastToggledTaskSnapshot = task
+        } else {
+            lastToggledTaskSnapshot = null
+        }
         db.taskDao().toggleTaskCompletion(task)
         refreshWidgets()
+        if (checkingOff) {
+            val msg = if (task.recurrence != RecurrenceRule.NONE) {
+                "Recurring task advanced"
+            } else {
+                "Task completed"
+            }
+            showToast(msg, canUndoTask = true)
+        } else {
+            showToast("Task restored")
+        }
+    }
+
+    fun undoLastTaskToggle() = viewModelScope.launch {
+        val prev = lastToggledTaskSnapshot ?: return@launch
+        lastToggledTaskSnapshot = null
+        db.taskDao().upsert(prev)
+        refreshWidgets()
+        showToast("Task restored")
+    }
+
+    fun clearUndoTask() {
+        lastToggledTaskSnapshot = null
     }
 
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
@@ -3234,7 +3552,7 @@ fun LocusApp(
     val whisperReady by viewModel.whisperReady.collectAsStateWithLifecycle()
     val whisperProgress by viewModel.whisperProgress.collectAsStateWithLifecycle()
     val whisperStatus by viewModel.whisperStatus.collectAsStateWithLifecycle()
-    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val toastEvent by viewModel.toastEvent.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(AppModule.TASKS) }
     var selectedTaskCat by remember { mutableStateOf<Long?>(null) }
@@ -3263,9 +3581,19 @@ fun LocusApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(toastMessage) {
-        if (!toastMessage.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(toastMessage!!)
+    LaunchedEffect(toastEvent?.id) {
+        val ev = toastEvent ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = ev.message,
+            actionLabel = if (ev.canUndoTask) "Undo" else null,
+            duration = SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed && ev.canUndoTask) {
+            viewModel.undoLastTaskToggle()
+        } else if (ev.canUndoTask) {
+            viewModel.clearUndoTask()
+        }
+        if (toastEvent?.id == ev.id) {
             viewModel.clearToast()
         }
     }
@@ -3899,6 +4227,16 @@ private fun TasksFeed(
     }
     val pending = remember(filtered) { filtered.filter { !it.completed } }
     val completed = remember(filtered) { filtered.filter { it.completed } }
+    val todayEpoch = remember { LocalDate.now().toEpochDay() }
+    val dueToday = remember(pending, todayEpoch) {
+        pending.filter { it.dueDateEpochDay != null && it.dueDateEpochDay <= todayEpoch }
+    }
+    val dueThisWeek = remember(pending, todayEpoch) {
+        pending.filter { it.dueDateEpochDay != null && it.dueDateEpochDay > todayEpoch && it.dueDateEpochDay <= todayEpoch + 7 }
+    }
+    val dueLater = remember(pending, todayEpoch) {
+        pending.filter { it.dueDateEpochDay == null || it.dueDateEpochDay > todayEpoch + 7 }
+    }
     var completedExpanded by remember { mutableStateOf(true) }
 
     LazyColumn(
@@ -3933,23 +4271,65 @@ private fun TasksFeed(
             }
         } else {
             if (pending.isNotEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.bgSurface,
-                        border = BorderStroke(1.dp, colors.border)
-                    ) {
-                        Column {
-                            pending.forEachIndexed { idx, task ->
-                                val taskCat = task.categoryId?.let { catMap[it] }
-                                TaskRowItem(
-                                    task = task,
-                                    category = taskCat,
-                                    hideDue = isShopping || taskCat?.shoppingMode == true,
-                                    onToggle = { onToggleTask(task) },
-                                    onClick = { onEditTask(task) }
+                if (isShopping) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.bgSurface,
+                            border = BorderStroke(1.dp, colors.border)
+                        ) {
+                            Column {
+                                pending.forEachIndexed { idx, task ->
+                                    val taskCat = task.categoryId?.let { catMap[it] }
+                                    TaskRowItem(
+                                        task = task,
+                                        category = taskCat,
+                                        hideDue = true,
+                                        onToggle = { onToggleTask(task) },
+                                        onClick = { onEditTask(task) }
+                                    )
+                                    if (idx < pending.lastIndex) HorizontalDivider(color = colors.border)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val sections = listOf(
+                        "Due today" to dueToday,
+                        "Due this week" to dueThisWeek,
+                        "Due later" to dueLater
+                    ).filter { it.second.isNotEmpty() }
+
+                    sections.forEach { (sectionTitle, sectionTasks) ->
+                        item(key = "section_$sectionTitle") {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = sectionTitle.uppercase(),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.6.sp,
+                                    color = if (sectionTitle == "Due today") colors.accentTasks else colors.textMuted,
+                                    modifier = Modifier.padding(start = 6.dp)
                                 )
-                                if (idx < pending.lastIndex) HorizontalDivider(color = colors.border)
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.bgSurface,
+                                    border = BorderStroke(1.dp, colors.border)
+                                ) {
+                                    Column {
+                                        sectionTasks.forEachIndexed { idx, task ->
+                                            val taskCat = task.categoryId?.let { catMap[it] }
+                                            TaskRowItem(
+                                                task = task,
+                                                category = taskCat,
+                                                hideDue = taskCat?.shoppingMode == true,
+                                                onToggle = { onToggleTask(task) },
+                                                onClick = { onEditTask(task) }
+                                            )
+                                            if (idx < sectionTasks.lastIndex) HorizontalDivider(color = colors.border)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -4362,6 +4742,17 @@ private fun TaskEditorSheet(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Delete")
+                    }
+                    if (existing.completed) {
+                        OutlinedButton(
+                            onClick = {
+                                onSave(existing.copy(completed = false), false)
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentTasks),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Restore")
+                        }
                     }
                 }
                 Button(

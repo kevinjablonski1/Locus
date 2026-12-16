@@ -62,7 +62,12 @@ class TaskWidgetConfigActivity : ComponentActivity() {
             val savedTextSize by prefs.widgetTaskTextSize.collectAsStateWithLifecycle(initialValue = WidgetTextSize.MEDIUM)
             val savedTheme by prefs.widgetTaskTheme.collectAsStateWithLifecycle(initialValue = WidgetThemeMode.MATCH_APP)
 
-            var selectedCatId by remember(savedCatId) { mutableStateOf(savedCatId) }
+            val shoppingCats = remember(taskCats) { taskCats.filter { it.shoppingMode } }
+            val validSavedCatId = remember(savedCatId, shoppingCats) {
+                if (shoppingCats.any { it.id == savedCatId }) savedCatId else null
+            }
+
+            var selectedCatId by remember(validSavedCatId) { mutableStateOf(validSavedCatId) }
             var selectedTextSize by remember(savedTextSize) { mutableStateOf(savedTextSize) }
             var selectedTheme by remember(savedTheme) { mutableStateOf(savedTheme) }
             val scope = rememberCoroutineScope()
@@ -177,8 +182,8 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                                 }
                             }
 
-                            // Category
-                            Text("Category to Display", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            // List to Display (All Tasks due today, or any Shopping List)
+                            Text("List to Display", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
                             @OptIn(ExperimentalLayoutApi::class)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -192,14 +197,14 @@ class TaskWidgetConfigActivity : ComponentActivity() {
                                     modifier = Modifier.clickable { selectedCatId = null }
                                 ) {
                                     Text(
-                                        "All Tasks",
+                                        "All Tasks (Due Today)",
                                         fontSize = 12.5.sp,
                                         fontWeight = if (allSel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (allSel) colors.accentTasks else colors.textSecondary,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                     )
                                 }
-                                taskCats.forEach { cat ->
+                                shoppingCats.forEach { cat ->
                                     val sel = selectedCatId == cat.id
                                     Surface(
                                         shape = CircleShape,

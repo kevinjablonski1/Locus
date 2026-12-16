@@ -107,7 +107,7 @@ fun LocusApp(
     val whisperReady by viewModel.whisperReady.collectAsStateWithLifecycle()
     val whisperProgress by viewModel.whisperProgress.collectAsStateWithLifecycle()
     val whisperStatus by viewModel.whisperStatus.collectAsStateWithLifecycle()
-    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val toastEvent by viewModel.toastEvent.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(AppModule.TASKS) }
     var selectedTaskCat by remember { mutableStateOf<Long?>(null) }
@@ -136,9 +136,19 @@ fun LocusApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(toastMessage) {
-        if (!toastMessage.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(toastMessage!!)
+    LaunchedEffect(toastEvent?.id) {
+        val ev = toastEvent ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = ev.message,
+            actionLabel = if (ev.canUndoTask) "Undo" else null,
+            duration = SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed && ev.canUndoTask) {
+            viewModel.undoLastTaskToggle()
+        } else if (ev.canUndoTask) {
+            viewModel.clearUndoTask()
+        }
+        if (toastEvent?.id == ev.id) {
             viewModel.clearToast()
         }
     }
@@ -772,6 +782,16 @@ private fun TasksFeed(
     }
     val pending = remember(filtered) { filtered.filter { !it.completed } }
     val completed = remember(filtered) { filtered.filter { it.completed } }
+    val todayEpoch = remember { LocalDate.now().toEpochDay() }
+    val dueToday = remember(pending, todayEpoch) {
+        pending.filter { it.dueDateEpochDay != null && it.dueDateEpochDay <= todayEpoch }
+    }
+    val dueThisWeek = remember(pending, todayEpoch) {
+        pending.filter { it.dueDateEpochDay != null && it.dueDateEpochDay > todayEpoch && it.dueDateEpochDay <= todayEpoch + 7 }
+    }
+    val dueLater = remember(pending, todayEpoch) {
+        pending.filter { it.dueDateEpochDay == null || it.dueDateEpochDay > todayEpoch + 7 }
+    }
     var completedExpanded by remember { mutableStateOf(true) }
 
     LazyColumn(
@@ -806,23 +826,65 @@ private fun TasksFeed(
             }
         } else {
             if (pending.isNotEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.bgSurface,
-                        border = BorderStroke(1.dp, colors.border)
-                    ) {
-                        Column {
-                            pending.forEachIndexed { idx, task ->
-                                val taskCat = task.categoryId?.let { catMap[it] }
-                                TaskRowItem(
-                                    task = task,
-                                    category = taskCat,
-                                    hideDue = isShopping || taskCat?.shoppingMode == true,
-                                    onToggle = { onToggleTask(task) },
-                                    onClick = { onEditTask(task) }
+                if (isShopping) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.bgSurface,
+                            border = BorderStroke(1.dp, colors.border)
+                        ) {
+                            Column {
+                                pending.forEachIndexed { idx, task ->
+                                    val taskCat = task.categoryId?.let { catMap[it] }
+                                    TaskRowItem(
+                                        task = task,
+                                        category = taskCat,
+                                        hideDue = true,
+                                        onToggle = { onToggleTask(task) },
+                                        onClick = { onEditTask(task) }
+                                    )
+                                    if (idx < pending.lastIndex) HorizontalDivider(color = colors.border)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val sections = listOf(
+                        "Due today" to dueToday,
+                        "Due this week" to dueThisWeek,
+                        "Due later" to dueLater
+                    ).filter { it.second.isNotEmpty() }
+
+                    sections.forEach { (sectionTitle, sectionTasks) ->
+                        item(key = "section_$sectionTitle") {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = sectionTitle.uppercase(),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.6.sp,
+                                    color = if (sectionTitle == "Due today") colors.accentTasks else colors.textMuted,
+                                    modifier = Modifier.padding(start = 6.dp)
                                 )
-                                if (idx < pending.lastIndex) HorizontalDivider(color = colors.border)
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.bgSurface,
+                                    border = BorderStroke(1.dp, colors.border)
+                                ) {
+                                    Column {
+                                        sectionTasks.forEachIndexed { idx, task ->
+                                            val taskCat = task.categoryId?.let { catMap[it] }
+                                            TaskRowItem(
+                                                task = task,
+                                                category = taskCat,
+                                                hideDue = taskCat?.shoppingMode == true,
+                                                onToggle = { onToggleTask(task) },
+                                                onClick = { onEditTask(task) }
+                                            )
+                                            if (idx < sectionTasks.lastIndex) HorizontalDivider(color = colors.border)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1235,6 +1297,17 @@ private fun TaskEditorSheet(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Delete")
+                    }
+                    if (existing.completed) {
+                        OutlinedButton(
+                            onClick = {
+                                onSave(existing.copy(completed = false), false)
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentTasks),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Restore")
+                        }
                     }
                 }
                 Button(

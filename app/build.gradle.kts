@@ -13,8 +13,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.3.3"
+        versionCode = 9
+        versionName = "0.3.5"
     }
 
     signingConfigs {
@@ -94,6 +94,9 @@ dependencies {
 
     // Offline ML Kit Text Recognition (Commonplace OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // Android Auto (One-tap Record Idea on car dashboard)
+    implementation("androidx.car.app:app:1.4.0")
 
     // On-device Whisper via Sherpa-ONNX (downloaded into app/libs/ during CI build)
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))

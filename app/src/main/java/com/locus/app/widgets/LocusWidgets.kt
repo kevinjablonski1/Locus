@@ -107,8 +107,9 @@ class CycleWidgetTaskCategoryCallback : ActionCallback {
         withContext(Dispatchers.IO) {
             val db = LocusDatabase.getInstance(context)
             val prefs = LocusPreferences(context)
-            val taskCats = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
-            val cycleList: List<Long?> = listOf(null) + taskCats.map { it.id }
+            val shoppingCats = db.categoryDao().getAllSnapshot()
+                .filter { it.module == AppModule.TASKS && it.shoppingMode }
+            val cycleList: List<Long?> = listOf(null) + shoppingCats.map { it.id }
             val current = prefs.getWidgetTaskCategoryId()
             val idx = cycleList.indexOf(current)
             val next = cycleList[(idx + 1).coerceAtLeast(0) % cycleList.size]
@@ -161,13 +162,17 @@ class LocusTasksWidget : GlanceAppWidget() {
             }
 
             val taskCats = allCats.filter { it.module == AppModule.TASKS }
+            val shoppingCats = taskCats.filter { it.shoppingMode }
             val catMap = taskCats.associateBy { it.id }
-            val activeCat = taskCats.find { it.id == selectedCatId }
+            val activeCat = shoppingCats.find { it.id == selectedCatId }
             val catLabel = activeCat?.name ?: "All Tasks"
             val effectiveCatId = activeCat?.id
-            val pendingTasks = allTasks
-                .filter { effectiveCatId == null || it.categoryId == effectiveCatId }
-                .filter { !it.completed }
+            val todayEpoch = LocalDate.now().toEpochDay()
+            val pendingTasks = if (effectiveCatId == null) {
+                allTasks.filter { !it.completed && it.dueDateEpochDay != null && it.dueDateEpochDay <= todayEpoch }
+            } else {
+                allTasks.filter { !it.completed && it.categoryId == effectiveCatId }
+            }
 
             val openTasksIntent = Intent(context, MainActivity::class.java).apply {
                 action = MainActivity.ACTION_OPEN_TASKS
@@ -337,7 +342,7 @@ private fun TasksWidgetContent(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = "All clear in $categoryLabel · Tap + to add",
+                        text = if (activeCategory == null) "No tasks due today" else "All clear in $categoryLabel · Tap + to add",
                         style = TextStyle(color = textMuted, fontSize = titleSp)
                     )
                 }
@@ -351,8 +356,13 @@ private fun TasksWidgetContent(
                         val taskCat = task.categoryId?.let { catMap[it] }
                         val rowAccentColor = parseWidgetColor(taskCat?.colorHex, accentColor)
                         val rowAccent = ColorProvider(rowAccentColor)
-                        val hideDue = activeCategory?.shoppingMode == true || taskCat?.shoppingMode == true
-                        val dueInfo = if (!hideDue) formatWidgetDue(task.dueDateEpochDay) else null
+                        val isShoppingView = activeCategory?.shoppingMode == true || taskCat?.shoppingMode == true
+                        val rawDue = if (!isShoppingView) formatWidgetDue(task.dueDateEpochDay) else null
+                        val dueInfo = if (activeCategory == null) {
+                            rawDue?.takeIf { it.second }
+                        } else {
+                            rawDue
+                        }
 
                         Column(modifier = GlanceModifier.fillMaxWidth()) {
                             Row(

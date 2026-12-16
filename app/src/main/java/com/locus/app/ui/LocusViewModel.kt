@@ -20,6 +20,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
+data class ToastEvent(
+    val message: String,
+    val canUndoTask: Boolean = false,
+    val id: Long = System.nanoTime()
+)
+
 class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val db = LocusDatabase.getInstance(appContext)
@@ -52,17 +58,18 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val _whisperStatus = MutableStateFlow("")
     val whisperStatus: StateFlow<String> = _whisperStatus.asStateFlow()
 
-    private val _toastMessage = MutableStateFlow<String?>(null)
-    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+    private val _toastEvent = MutableStateFlow<ToastEvent?>(null)
+    val toastEvent: StateFlow<ToastEvent?> = _toastEvent.asStateFlow()
 
+    private var lastToggledTaskSnapshot: TaskEntity? = null
     private var mediaPlayer: MediaPlayer? = null
 
     fun clearToast() {
-        _toastMessage.value = null
+        _toastEvent.value = null
     }
 
-    private fun showToast(msg: String) {
-        _toastMessage.value = msg
+    private fun showToast(msg: String, canUndoTask: Boolean = false) {
+        _toastEvent.value = ToastEvent(message = msg, canUndoTask = canUndoTask)
     }
 
     private fun refreshWidgets() {
@@ -134,8 +141,36 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTask(task: TaskEntity) = viewModelScope.launch {
+        val checkingOff = !task.completed
+        if (checkingOff) {
+            lastToggledTaskSnapshot = task
+        } else {
+            lastToggledTaskSnapshot = null
+        }
         db.taskDao().toggleTaskCompletion(task)
         refreshWidgets()
+        if (checkingOff) {
+            val msg = if (task.recurrence != RecurrenceRule.NONE) {
+                "Recurring task advanced"
+            } else {
+                "Task completed"
+            }
+            showToast(msg, canUndoTask = true)
+        } else {
+            showToast("Task restored")
+        }
+    }
+
+    fun undoLastTaskToggle() = viewModelScope.launch {
+        val prev = lastToggledTaskSnapshot ?: return@launch
+        lastToggledTaskSnapshot = null
+        db.taskDao().upsert(prev)
+        refreshWidgets()
+        showToast("Task restored")
+    }
+
+    fun clearUndoTask() {
+        lastToggledTaskSnapshot = null
     }
 
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
