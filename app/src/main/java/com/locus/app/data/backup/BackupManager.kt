@@ -102,7 +102,7 @@ object BackupManager {
 
         buildString {
             appendLine("# Locus Export")
-            appendLine("_Exported $dateStr_")
+            appendLine("_Exported ${dateStr}_")
             appendLine()
             appendLine("## Tasks")
             tasks.forEach { t ->

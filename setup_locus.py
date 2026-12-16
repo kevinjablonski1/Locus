@@ -2068,7 +2068,7 @@ object BackupManager {
 
         buildString {
             appendLine("# Locus Export")
-            appendLine("_Exported $dateStr_")
+            appendLine("_Exported ${dateStr}_")
             appendLine()
             appendLine("## Tasks")
             tasks.forEach { t ->
@@ -5900,6 +5900,15 @@ class MainActivity : ComponentActivity() {
 
 def main() -> None:
     root = Path.cwd()
+    # Remove any stale Kotlin files from earlier versions (e.g., OcrProcessor.kt)
+    java_root = root / "app/src/main/java"
+    if java_root.exists():
+        expected_kt = {root / p for p in FILES if p.endswith(".kt")}
+        for existing_kt in java_root.rglob("*.kt"):
+            if existing_kt not in expected_kt:
+                existing_kt.unlink()
+                print(f"  ✗ removed stale {existing_kt.relative_to(root)}")
+
     created = 0
     for rel_path, content in FILES.items():
         target = root / rel_path
