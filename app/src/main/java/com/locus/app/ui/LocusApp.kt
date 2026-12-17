@@ -1136,7 +1136,7 @@ private fun TaskEditorSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = if (existing != null) "Edit Task" else if (isShopping) "Add Grocery Item" else "New Task",
+                text = if (existing != null) "Edit Task" else if (isShopping) "Add Item" else "New Task",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary
@@ -1145,7 +1145,7 @@ private fun TaskEditorSheet(
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
-                placeholder = { Text(if (isShopping) "e.g., Oat milk (Enter = rapid add)" else "What needs to get done?") },
+                placeholder = { Text(if (isShopping) "Item name (Enter = rapid add)" else "What needs to get done?") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
@@ -1530,6 +1530,7 @@ private fun VoiceRecorderSheet(
     var selectedCatId by remember { mutableStateOf(defaultCatId) }
     var quickNote by remember { mutableStateOf("") }
     var started by remember { mutableStateOf(false) }
+    var savedSuccessfully by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         started = recorder.start()
@@ -1540,7 +1541,9 @@ private fun VoiceRecorderSheet(
     }
 
     DisposableEffect(Unit) {
-        onDispose { recorder.cancel() }
+        onDispose {
+            if (!savedSuccessfully) recorder.cancel()
+        }
     }
 
     ModalBottomSheet(
@@ -1639,6 +1642,7 @@ private fun VoiceRecorderSheet(
                     onClick = {
                         val saved = recorder.stopAndSave()
                         if (saved != null) {
+                            savedSuccessfully = true
                             onSave(saved.first, saved.second, selectedCatId, quickNote)
                         } else {
                             onDismiss()

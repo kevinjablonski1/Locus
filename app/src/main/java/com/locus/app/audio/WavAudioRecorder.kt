@@ -101,6 +101,7 @@ class WavAudioRecorder(private val context: Context) {
         recordingThread = null
 
         val file = outputFile ?: return null
+        outputFile = null
         val durationSec = ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt().coerceAtLeast(1)
         return "voice_memos/${file.name}" to durationSec
     }
