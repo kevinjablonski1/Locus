@@ -90,9 +90,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Android Auto: One-tap Record Idea on Car Dashboard -->
-        <meta-data
-            android:name="com.google.android.gms.car.application"
         <!-- Android Auto: Media-based One-Tap Record Idea (works in real cars via Unknown Sources) -->
         <meta-data
             android:name="com.google.android.gms.car.application"

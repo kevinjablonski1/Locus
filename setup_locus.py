@@ -344,9 +344,6 @@ FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="ut
             </intent-filter>
         </activity>
 
-        <!-- Android Auto: One-tap Record Idea on Car Dashboard -->
-        <meta-data
-            android:name="com.google.android.gms.car.application"
         <!-- Android Auto: Media-based One-Tap Record Idea (works in real cars via Unknown Sources) -->
         <meta-data
             android:name="com.google.android.gms.car.application"
@@ -563,6 +560,975 @@ FILES["app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"] = r"""<?xml ve
     <background android:drawable="@drawable/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
 </adaptive-icon>
+"""
+
+# ==============================================================================
+# 4A. DATA LAYER: ROOM DATABASE, PREFERENCES, QUICK SETTINGS TILE & WIDGETS
+# ==============================================================================
+
+FILES["app/src/main/java/com/locus/app/data/local/LocusDatabase.kt"] = r"""package com.locus.app.data.local
+
+import android.content.Context
+import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import java.time.DayOfWeek
+import java.time.LocalDate
+
+enum class AppModule { TASKS, IDEAS, COMMONPLACE }
+
+enum class RecurrenceRule(val label: String) {
+    NONE("None"),
+    DAILY("Daily"),
+    WEEKDAYS("Weekdays"),
+    WEEKLY("Weekly"),
+    MONTHLY("Monthly"),
+    YEARLY("Yearly")
+}
+
+fun formatRecurrenceLabel(rule: RecurrenceRule, interval: Int): String {
+    val n = interval.coerceAtLeast(1)
+    return when (rule) {
+        RecurrenceRule.NONE -> "None"
+        RecurrenceRule.WEEKDAYS -> "Weekdays (Mon–Fri)"
+        RecurrenceRule.DAILY -> if (n == 1) "Daily" else "Every $n days"
+        RecurrenceRule.WEEKLY -> if (n == 1) "Weekly" else "Every $n weeks"
+        RecurrenceRule.MONTHLY -> if (n == 1) "Monthly" else "Every $n months"
+        RecurrenceRule.YEARLY -> if (n == 1) "Yearly" else "Every $n years"
+    }
+}
+
+enum class TranscriptionStatus { NONE, PENDING, DONE, FAILED }
+
+class LocusTypeConverters {
+    @TypeConverter fun fromModule(value: AppModule): String = value.name
+    @TypeConverter fun toModule(value: String): AppModule =
+        runCatching { AppModule.valueOf(value) }.getOrDefault(AppModule.TASKS)
+
+    @TypeConverter fun fromRecurrence(value: RecurrenceRule): String = value.name
+    @TypeConverter fun toRecurrence(value: String): RecurrenceRule =
+        runCatching { RecurrenceRule.valueOf(value) }.getOrDefault(RecurrenceRule.NONE)
+
+    @TypeConverter fun fromTranscription(value: TranscriptionStatus): String = value.name
+    @TypeConverter fun toTranscription(value: String): TranscriptionStatus =
+        runCatching { TranscriptionStatus.valueOf(value) }.getOrDefault(TranscriptionStatus.NONE)
+}
+
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val module: AppModule,
+    val name: String,
+    val colorHex: String,
+    val shoppingMode: Boolean = false,
+    val sortOrder: Int = 0
+)
+
+@Entity(
+    tableName = "tasks",
+    foreignKeys = [
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index("categoryId")]
+)
+data class TaskEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val categoryId: Long?,
+    val dueDateEpochDay: Long? = null,
+    val recurrence: RecurrenceRule = RecurrenceRule.NONE,
+    val recurrenceInterval: Int = 1,
+    val completed: Boolean = false,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "ideas",
+    foreignKeys = [
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index("categoryId")]
+)
+data class IdeaEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    val categoryId: Long?,
+    val audioFilePath: String? = null,
+    val audioDurationSec: Int? = null,
+    val transcriptionStatus: TranscriptionStatus = TranscriptionStatus.NONE,
+    val archived: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
+)
+
+@Entity(tableName = "commonplace_entries")
+data class CommonplaceEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    val isPoem: Boolean = false,
+    val author: String = "Unknown",
+    val source: String = "",
+    val marginalia: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "commonplace_entry_tags",
+    primaryKeys = ["entryId", "categoryId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = CommonplaceEntryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["entryId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("entryId"), Index("categoryId")]
+)
+data class CommonplaceEntryTagCrossRef(
+    val entryId: Long,
+    val categoryId: Long
+)
+
+data class CommonplaceEntryWithTags(
+    @Embedded val entry: CommonplaceEntryEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "id",
+        associateBy = Junction(
+            value = CommonplaceEntryTagCrossRef::class,
+            parentColumn = "entryId",
+            entityColumn = "categoryId"
+        )
+    )
+    val tags: List<CategoryEntity>
+)
+
+@Dao
+interface CategoryDao {
+    @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
+    fun observeAll(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
+    suspend fun getAllSnapshot(): List<CategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(category: CategoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(categories: List<CategoryEntity>)
+
+    @Update
+    suspend fun update(category: CategoryEntity)
+
+    @Delete
+    suspend fun delete(category: CategoryEntity)
+}
+
+@Dao
+interface TaskDao {
+    @Query("SELECT * FROM tasks ORDER BY completed ASC, CASE WHEN dueDateEpochDay IS NULL THEN 1 ELSE 0 END ASC, dueDateEpochDay ASC, createdAt DESC")
+    fun observeAll(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks ORDER BY completed ASC, CASE WHEN dueDateEpochDay IS NULL THEN 1 ELSE 0 END ASC, dueDateEpochDay ASC, createdAt DESC")
+    suspend fun getAllSnapshot(): List<TaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(task: TaskEntity): Long
+
+    @Delete
+    suspend fun delete(task: TaskEntity)
+
+    @Query("UPDATE tasks SET completed = 0 WHERE completed = 1 AND (:categoryId IS NULL OR categoryId = :categoryId)")
+    suspend fun uncheckCompleted(categoryId: Long?)
+
+    @Query("DELETE FROM tasks WHERE completed = 1 AND (:categoryId IS NULL OR categoryId = :categoryId)")
+    suspend fun clearCompleted(categoryId: Long?)
+
+    @Transaction
+    suspend fun toggleTaskCompletion(task: TaskEntity) {
+        if (!task.completed && task.recurrence != RecurrenceRule.NONE) {
+            val today = LocalDate.now()
+            val baseDate = task.dueDateEpochDay?.let { LocalDate.ofEpochDay(it) } ?: today
+            val step = task.recurrenceInterval.coerceAtLeast(1).toLong()
+            val nextDate = when (task.recurrence) {
+                RecurrenceRule.DAILY -> baseDate.plusDays(step)
+                RecurrenceRule.WEEKDAYS -> {
+                    var d = baseDate.plusDays(1)
+                    while (d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY) {
+                        d = d.plusDays(1)
+                    }
+                    d
+                }
+                RecurrenceRule.WEEKLY -> baseDate.plusWeeks(step)
+                RecurrenceRule.MONTHLY -> baseDate.plusMonths(step)
+                RecurrenceRule.YEARLY -> baseDate.plusYears(step)
+                RecurrenceRule.NONE -> baseDate
+            }
+            upsert(task.copy(dueDateEpochDay = nextDate.toEpochDay(), completed = false))
+        } else {
+            upsert(task.copy(completed = !task.completed))
+        }
+    }
+}
+
+@Dao
+interface IdeaDao {
+    @Query("SELECT * FROM ideas ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<IdeaEntity>>
+
+    @Query("SELECT * FROM ideas ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<IdeaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(idea: IdeaEntity): Long
+
+    @Delete
+    suspend fun delete(idea: IdeaEntity)
+}
+
+@Dao
+interface CommonplaceDao {
+    @Transaction
+    @Query("SELECT * FROM commonplace_entries ORDER BY createdAt DESC")
+    fun observeAllWithTags(): Flow<List<CommonplaceEntryWithTags>>
+
+    @Transaction
+    @Query("SELECT * FROM commonplace_entries ORDER BY createdAt DESC")
+    suspend fun getAllWithTagsSnapshot(): List<CommonplaceEntryWithTags>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEntry(entry: CommonplaceEntryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTagRefs(refs: List<CommonplaceEntryTagCrossRef>)
+
+    @Query("DELETE FROM commonplace_entry_tags WHERE entryId = :entryId")
+    suspend fun clearTagsForEntry(entryId: Long)
+
+    @Transaction
+    suspend fun saveEntryWithTags(entry: CommonplaceEntryEntity, tagCategoryIds: List<Long>): Long {
+        val entryId = if (entry.id == 0L) {
+            upsertEntry(entry)
+        } else {
+            upsertEntry(entry)
+            entry.id
+        }
+        clearTagsForEntry(entryId)
+        if (tagCategoryIds.isNotEmpty()) {
+            insertTagRefs(tagCategoryIds.map { CommonplaceEntryTagCrossRef(entryId, it) })
+        }
+        return entryId
+    }
+
+    @Delete
+    suspend fun deleteEntry(entry: CommonplaceEntryEntity)
+}
+
+@Database(
+    entities = [
+        CategoryEntity::class,
+        TaskEntity::class,
+        IdeaEntity::class,
+        CommonplaceEntryEntity::class,
+        CommonplaceEntryTagCrossRef::class
+    ],
+    version = 3,
+    exportSchema = false
+)
+@TypeConverters(LocusTypeConverters::class)
+abstract class LocusDatabase : RoomDatabase() {
+    abstract fun categoryDao(): CategoryDao
+    abstract fun taskDao(): TaskDao
+    abstract fun ideaDao(): IdeaDao
+    abstract fun commonplaceDao(): CommonplaceDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: LocusDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN recurrenceInterval INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ideas ADD COLUMN deletedAt INTEGER")
+                db.execSQL("ALTER TABLE commonplace_entries ADD COLUMN deletedAt INTEGER")
+            }
+        }
+
+        fun getInstance(context: Context): LocusDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    LocusDatabase::class.java,
+                    "locus.db"
+                )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addCallback(SeedCallback(context.applicationContext))
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
+
+    private class SeedCallback(private val appContext: Context) : Callback() {
+        override fun onCreate(db: SupportSQLiteDatabase) {
+            super.onCreate(db)
+            CoroutineScope(Dispatchers.IO).launch {
+                val categoryDao = getInstance(appContext).categoryDao()
+                categoryDao.insertAll(
+                    listOf(
+                        CategoryEntity(module = AppModule.TASKS, name = "Personal", colorHex = "#4A7C59", shoppingMode = false, sortOrder = 0),
+                        CategoryEntity(module = AppModule.TASKS, name = "Work", colorHex = "#5A738E", shoppingMode = false, sortOrder = 1),
+                        CategoryEntity(module = AppModule.TASKS, name = "Groceries", colorHex = "#6E7F4F", shoppingMode = true, sortOrder = 2),
+                        CategoryEntity(module = AppModule.IDEAS, name = "Inbox", colorHex = "#575550", sortOrder = 0),
+                        CategoryEntity(module = AppModule.IDEAS, name = "Writing", colorHex = "#7C5873", sortOrder = 1),
+                        CategoryEntity(module = AppModule.IDEAS, name = "Projects", colorHex = "#B87D2B", sortOrder = 2),
+                        CategoryEntity(module = AppModule.COMMONPLACE, name = "Poems", colorHex = "#A85542", sortOrder = 0),
+                        CategoryEntity(module = AppModule.COMMONPLACE, name = "Books", colorHex = "#5A738E", sortOrder = 1),
+                        CategoryEntity(module = AppModule.COMMONPLACE, name = "Magazines", colorHex = "#B87D2B", sortOrder = 2)
+                    )
+                )
+            }
+        }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/data/preferences/LocusPreferences.kt"] = r"""package com.locus.app.data.preferences
+
+import android.content.Context
+import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.locusDataStore by preferencesDataStore(name = "locus_prefs")
+
+enum class FontScaleOption(
+    val shortLabel: String,
+    val fullLabel: String,
+    val multiplier: Float
+) {
+    SMALL("S", "Small", 0.88f),
+    DEFAULT("M", "Default", 1.0f),
+    LARGE("L", "Large", 1.15f),
+    EXTRA_LARGE("XL", "Extra Large", 1.30f);
+
+    fun next(): FontScaleOption {
+        val vals = entries
+        return vals[(ordinal + 1) % vals.size]
+    }
+}
+
+data class UserPrefs(
+    val darkMode: Boolean = false,
+    val fontScale: FontScaleOption = FontScaleOption.DEFAULT,
+    val backupFolderUri: String? = null,
+    val weeklyAutoBackup: Boolean = false,
+    val lastBackupEpochMs: Long? = null
+)
+
+class LocusPreferences(private val context: Context) {
+    private object Keys {
+        val DARK_MODE = booleanPreferencesKey("dark_mode")
+        val FONT_SCALE = stringPreferencesKey("font_scale")
+        val BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
+        val WEEKLY_AUTO_BACKUP = booleanPreferencesKey("weekly_auto_backup")
+        val LAST_BACKUP_EPOCH_MS = longPreferencesKey("last_backup_epoch_ms")
+    }
+
+    val userPrefs: Flow<UserPrefs> = context.locusDataStore.data.map { p ->
+        UserPrefs(
+            darkMode = p[Keys.DARK_MODE] ?: false,
+            fontScale = p[Keys.FONT_SCALE]?.let {
+                runCatching { FontScaleOption.valueOf(it) }.getOrNull()
+            } ?: FontScaleOption.DEFAULT,
+            backupFolderUri = p[Keys.BACKUP_FOLDER_URI],
+            weeklyAutoBackup = p[Keys.WEEKLY_AUTO_BACKUP] ?: false,
+            lastBackupEpochMs = p[Keys.LAST_BACKUP_EPOCH_MS]
+        )
+    }
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        context.locusDataStore.edit { it[Keys.DARK_MODE] = enabled }
+    }
+
+    suspend fun setFontScale(option: FontScaleOption) {
+        context.locusDataStore.edit { it[Keys.FONT_SCALE] = option.name }
+    }
+
+    suspend fun setBackupFolderUri(uri: String?) {
+        context.locusDataStore.edit {
+            if (uri == null) it.remove(Keys.BACKUP_FOLDER_URI) else it[Keys.BACKUP_FOLDER_URI] = uri
+        }
+    }
+
+    suspend fun setWeeklyAutoBackup(enabled: Boolean) {
+        context.locusDataStore.edit { it[Keys.WEEKLY_AUTO_BACKUP] = enabled }
+    }
+
+    suspend fun setLastBackupEpochMs(epochMs: Long) {
+        context.locusDataStore.edit { it[Keys.LAST_BACKUP_EPOCH_MS] = epochMs }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/tiles/RecordIdeaTileService.kt"] = r"""package com.locus.app.tiles
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.Build
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import com.locus.app.MainActivity
+
+class RecordIdeaTileService : TileService() {
+    override fun onStartListening() {
+        super.onStartListening()
+        qsTile?.apply {
+            state = Tile.STATE_INACTIVE
+            label = "Record Idea"
+            updateTile()
+        }
+    }
+
+    override fun onClick() {
+        super.onClick()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_OPEN_VOICE_RECORDER
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pi = PendingIntent.getActivity(
+                this,
+                401,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pi)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(intent)
+        }
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/widgets/LocusWidgets.kt"] = r"""package com.locus.app.widgets
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.items
+import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.appwidget.updateAll
+import androidx.glance.background
+import androidx.glance.currentState
+import androidx.glance.layout.*
+import androidx.glance.state.PreferencesGlanceStateDefinition
+import androidx.glance.text.FontStyle
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
+import com.locus.app.MainActivity
+import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.LocusDatabase
+import com.locus.app.data.preferences.LocusPreferences
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+private val KEY_TASK_CAT_ID = longPreferencesKey("widget_task_cat_id")
+private val KEY_CP_ENTRY_ID = longPreferencesKey("widget_cp_entry_id")
+private val PARAM_TASK_ID = ActionParameters.Key<Long>("task_id")
+
+suspend fun refreshAllLocusWidgets(context: Context) {
+    LocusTasksWidget().updateAll(context)
+    LocusCommonplaceWidget().updateAll(context)
+}
+
+suspend fun setTasksWidgetCategory(context: Context, appWidgetId: Int, categoryId: Long) {
+    val manager = GlanceAppWidgetManager(context)
+    val glanceId = runCatching { manager.getGlanceIdBy(appWidgetId) }.getOrNull() ?: return
+    updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+        prefs.toMutablePreferences().apply { this[KEY_TASK_CAT_ID] = categoryId }
+    }
+    LocusTasksWidget().update(context, glanceId)
+}
+
+/* ============================================================================
+   WIDGET 1: TASKS (DUE TODAY + OVERDUE) & SHOPPING LISTS
+   ============================================================================ */
+
+class LocusTasksWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = LocusTasksWidget()
+}
+
+class LocusTasksWidget : GlanceAppWidget() {
+    override val stateDefinition = PreferencesGlanceStateDefinition
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val db = LocusDatabase.getInstance(context)
+        val darkMode = LocusPreferences(context).userPrefs.first().darkMode
+        val categories = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
+        val shoppingCats = categories.filter { it.shoppingMode }
+        val allTasks = db.taskDao().getAllSnapshot()
+        val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
+
+        provideContent {
+            val prefs = currentState<androidx.datastore.preferences.core.Preferences>()
+            val storedCatId = prefs[KEY_TASK_CAT_ID] ?: -1L
+            val activeShoppingCat = shoppingCats.find { it.id == storedCatId }
+            val activeCatId = activeShoppingCat?.id ?: -1L
+            val todayEpoch = LocalDate.now().toEpochDay()
+
+            val displayTasks = if (activeShoppingCat != null) {
+                allTasks.filter { !it.completed && it.categoryId == activeShoppingCat.id }
+            } else {
+                allTasks.filter {
+                    !it.completed && it.dueDateEpochDay != null && it.dueDateEpochDay <= todayEpoch
+                }
+            }
+
+            val bg = ColorProvider(if (darkMode) Color(0xFF1E1D1B) else Color(0xFFFAF9F6))
+            val textPrimary = ColorProvider(if (darkMode) Color(0xFFEAE7E1) else Color(0xFF1F1E1C))
+            val textMuted = ColorProvider(if (darkMode) Color(0xFF9C9890) else Color(0xFF6B6863))
+            val accent = ColorProvider(if (darkMode) Color(0xFF6EA37D) else Color(0xFF5A7D6C))
+            val accentSoft = ColorProvider(if (darkMode) Color(0xFF28352C) else Color(0xFFE8EFEA))
+            val danger = ColorProvider(if (darkMode) Color(0xFFE07060) else Color(0xFFB84A39))
+
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_TASKS
+                putExtra(MainActivity.EXTRA_CATEGORY_ID, activeCatId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val addIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_NEW_TASK
+                putExtra(MainActivity.EXTRA_CATEGORY_ID, activeCatId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val configIntent = Intent(context, TaskWidgetConfigActivity::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+            Column(
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .background(bg)
+                    .cornerRadius(20.dp)
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = GlanceModifier
+                            .background(accentSoft)
+                            .cornerRadius(14.dp)
+                            .clickable(actionRunCallback<CycleTasksWidgetCategoryAction>())
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (activeShoppingCat != null) "${activeShoppingCat.name} ▾" else "All Tasks ▾",
+                            style = TextStyle(color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    Spacer(GlanceModifier.defaultWeight())
+                    Box(
+                        modifier = GlanceModifier
+                            .clickable(actionStartActivity(configIntent))
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("⚙", style = TextStyle(color = textMuted, fontSize = 14.sp))
+                    }
+                    Spacer(GlanceModifier.width(4.dp))
+                    Box(
+                        modifier = GlanceModifier
+                            .background(accentSoft)
+                            .cornerRadius(12.dp)
+                            .clickable(actionStartActivity(addIntent))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("+", style = TextStyle(color = accent, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+                    }
+                }
+
+                if (displayTasks.isEmpty()) {
+                    Box(
+                        modifier = GlanceModifier.fillMaxSize().clickable(actionStartActivity(openAppIntent)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (activeShoppingCat != null) "All items checked off!" else "No tasks due today",
+                            style = TextStyle(color = textMuted, fontSize = 13.sp)
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
+                        items(displayTasks, itemId = { it.id }) { task ->
+                            val overdueLabel = if (activeShoppingCat == null && task.dueDateEpochDay != null && task.dueDateEpochDay < todayEpoch) {
+                                LocalDate.ofEpochDay(task.dueDateEpochDay).format(DateTimeFormatter.ofPattern("MMM d"))
+                            } else null
+
+                            Row(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "○",
+                                    style = TextStyle(color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                                    modifier = GlanceModifier
+                                        .clickable(
+                                            actionRunCallback<ToggleTaskWidgetAction>(
+                                                actionParametersOf(PARAM_TASK_ID to task.id)
+                                            )
+                                        )
+                                        .padding(end = 10.dp)
+                                )
+                                Text(
+                                    text = task.title,
+                                    maxLines = 1,
+                                    style = TextStyle(color = textPrimary, fontSize = 13.5.sp),
+                                    modifier = GlanceModifier
+                                        .defaultWeight()
+                                        .clickable(actionStartActivity(openAppIntent))
+                                )
+                                if (overdueLabel != null) {
+                                    Text(
+                                        text = overdueLabel,
+                                        style = TextStyle(color = danger, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                        modifier = GlanceModifier.padding(start = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+class CycleTasksWidgetCategoryAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val db = LocusDatabase.getInstance(context)
+        val shoppingIds = db.categoryDao().getAllSnapshot()
+            .filter { it.module == AppModule.TASKS && it.shoppingMode }
+            .map { it.id }
+        val options = listOf(-1L) + shoppingIds
+
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            val current = prefs[KEY_TASK_CAT_ID] ?: -1L
+            val idx = options.indexOf(current).let { if (it == -1) 0 else it }
+            val next = options[(idx + 1) % options.size]
+            prefs.toMutablePreferences().apply { this[KEY_TASK_CAT_ID] = next }
+        }
+        LocusTasksWidget().update(context, glanceId)
+    }
+}
+
+class ToggleTaskWidgetAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val taskId = parameters[PARAM_TASK_ID] ?: return
+        val db = LocusDatabase.getInstance(context)
+        val task = db.taskDao().getAllSnapshot().find { it.id == taskId } ?: return
+        db.taskDao().toggleTaskCompletion(task)
+        LocusTasksWidget().updateAll(context)
+    }
+}
+
+/* ============================================================================
+   WIDGET 2: COMMONPLACE PASSAGE
+   ============================================================================ */
+
+class LocusCommonplaceWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = LocusCommonplaceWidget()
+}
+
+class LocusCommonplaceWidget : GlanceAppWidget() {
+    override val stateDefinition = PreferencesGlanceStateDefinition
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val db = LocusDatabase.getInstance(context)
+        val darkMode = LocusPreferences(context).userPrefs.first().darkMode
+        val entries = db.commonplaceDao().getAllWithTagsSnapshot().filter { it.entry.deletedAt == null }
+
+        provideContent {
+            val prefs = currentState<androidx.datastore.preferences.core.Preferences>()
+            val storedId = prefs[KEY_CP_ENTRY_ID]
+            val selected = entries.find { it.entry.id == storedId } ?: entries.firstOrNull()
+
+            val bg = ColorProvider(if (darkMode) Color(0xFF1E1D1B) else Color(0xFFFAF9F6))
+            val textPrimary = ColorProvider(if (darkMode) Color(0xFFEAE7E1) else Color(0xFF1F1E1C))
+            val textSecondary = ColorProvider(if (darkMode) Color(0xFF9C9890) else Color(0xFF6B6863))
+            val accent = ColorProvider(if (darkMode) Color(0xFFCF7B68) else Color(0xFFB55D4C))
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_COMMONPLACE
+                putExtra(MainActivity.EXTRA_COMMONPLACE_ID, selected?.entry?.id ?: -1L)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+
+            Column(
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .background(bg)
+                    .cornerRadius(20.dp)
+                    .clickable(actionStartActivity(openIntent))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth().padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "COMMONPLACE",
+                        style = TextStyle(color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
+                    Box(
+                        modifier = GlanceModifier
+                            .clickable(actionRunCallback<ShuffleCommonplaceWidgetAction>())
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("↻", style = TextStyle(color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+                    }
+                }
+
+                if (selected == null) {
+                    Box(modifier = GlanceModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Add passages to your Commonplace book",
+                            style = TextStyle(color = textSecondary, fontSize = 13.sp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = selected.entry.text,
+                        maxLines = 4,
+                        style = TextStyle(color = textPrimary, fontSize = 14.sp),
+                        modifier = GlanceModifier.defaultWeight()
+                    )
+                    Text(
+                        text = "— ${selected.entry.author}",
+                        maxLines = 1,
+                        style = TextStyle(color = textSecondary, fontSize = 12.sp, fontStyle = FontStyle.Italic),
+                        modifier = GlanceModifier.padding(top = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+class ShuffleCommonplaceWidgetAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val db = LocusDatabase.getInstance(context)
+        val entries = db.commonplaceDao().getAllWithTagsSnapshot().filter { it.entry.deletedAt == null }
+        if (entries.isEmpty()) return
+
+        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            val current = prefs[KEY_CP_ENTRY_ID]
+            val candidates = entries.filter { it.entry.id != current }.ifEmpty { entries }
+            val next = candidates.random().entry.id
+            prefs.toMutablePreferences().apply { this[KEY_CP_ENTRY_ID] = next }
+        }
+        LocusCommonplaceWidget().update(context, glanceId)
+    }
+}
+"""
+
+FILES["app/src/main/java/com/locus/app/widgets/TaskWidgetConfigActivity.kt"] = r"""package com.locus.app.widgets
+
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import com.locus.app.data.local.AppModule
+import com.locus.app.data.local.CategoryEntity
+import com.locus.app.data.local.LocusDatabase
+import com.locus.app.data.preferences.LocusPreferences
+import com.locus.app.ui.theme.LocalLocusColors
+import com.locus.app.ui.theme.LocusTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class TaskWidgetConfigActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val appWidgetId = intent?.extras?.getInt(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+
+        setResult(RESULT_CANCELED)
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            finish()
+            return
+        }
+
+        lifecycleScope.launch {
+            val db = LocusDatabase.getInstance(applicationContext)
+            val prefs = LocusPreferences(applicationContext).userPrefs.first()
+            val shoppingCats = db.categoryDao().getAllSnapshot()
+                .filter { it.module == AppModule.TASKS && it.shoppingMode }
+
+            setContent {
+                LocusTheme(darkTheme = prefs.darkMode, fontScale = prefs.fontScale.multiplier) {
+                    WidgetPickerDialog(
+                        shoppingCats = shoppingCats,
+                        onSelect = { catId ->
+                            lifecycleScope.launch {
+                                setTasksWidgetCategory(applicationContext, appWidgetId, catId)
+                                val result = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                                setResult(RESULT_OK, result)
+                                finish()
+                            }
+                        },
+                        onCancel = { finish() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WidgetPickerDialog(
+    shoppingCats: List<CategoryEntity>,
+    onSelect: (Long) -> Unit,
+    onCancel: () -> Unit
+) {
+    val colors = LocalLocusColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(onClick = onCancel),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = colors.bgSurface,
+            border = BorderStroke(1.dp, colors.border),
+            modifier = Modifier
+                .padding(24.dp)
+                .fillMaxWidth()
+                .clickable(enabled = false, onClick = {})
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Widget List",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Choose what to display in this widget:",
+                    fontSize = 13.sp,
+                    color = colors.textSecondary
+                )
+                Spacer(Modifier.height(4.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgSurfaceAlt,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth().clickable { onSelect(-1L) }
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("All Tasks", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        Text("Shows overdue & due today", fontSize = 12.sp, color = colors.textMuted)
+                    }
+                }
+
+                shoppingCats.forEach { cat ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgSurfaceAlt,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(cat.id) }
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(cat.name, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                            Text("Shopping list", fontSize = 12.sp, color = colors.textMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 """
 
 # ==============================================================================
