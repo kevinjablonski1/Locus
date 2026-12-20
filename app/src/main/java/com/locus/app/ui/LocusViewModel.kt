@@ -106,16 +106,25 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Categories ----
-    fun addCategory(module: AppModule, name: String, colorHex: String, shoppingMode: Boolean) = viewModelScope.launch {
+    fun addCategory(
+        module: AppModule,
+        name: String,
+        colorHex: String,
+        shoppingMode: Boolean,
+        weeklyTargetHours: Int = 0
+    ) = viewModelScope.launch {
         val existing = allCategories.value.filter { it.module == module }
         val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val isShopping = if (module == AppModule.TASKS) shoppingMode else false
+        val targetHrs = if (module == AppModule.TASKS && !isShopping) weeklyTargetHours.coerceIn(0, 54) else 0
         db.categoryDao().insert(
             CategoryEntity(
                 module = module,
                 name = name.trim(),
                 colorHex = colorHex,
-                shoppingMode = if (module == AppModule.TASKS) shoppingMode else false,
-                sortOrder = nextOrder
+                shoppingMode = isShopping,
+                sortOrder = nextOrder,
+                weeklyTargetHours = targetHrs
             )
         )
         refreshWidgets()

@@ -1,15 +1,20 @@
 package com.locus.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -18,16 +23,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.locus.app.data.local.AppModule
 import com.locus.app.data.local.CategoryEntity
+import com.locus.app.data.local.RecurrenceRule
+import com.locus.app.data.local.TaskEntity
 import com.locus.app.data.local.WeeklyBlockEntity
+import com.locus.app.data.local.formatRecurrenceLabel
 import com.locus.app.ui.theme.CuratedPalette
+import com.locus.app.ui.theme.LocalFontScale
 import com.locus.app.ui.theme.LocalLocusColors
 import com.locus.app.ui.theme.LocusSwitch
 import com.locus.app.ui.theme.parseHexColor
@@ -59,14 +73,35 @@ fun formatHourShort(hour: Int): String = when {
     else -> "${hour}a"
 }
 
-fun formatHourRangeEnd(hour: Int): String {
-    val end = hour + 1
+fun formatHourClock(hour: Int): String = when {
+    hour == 12 -> "12:00 PM"
+    hour > 12 -> "${hour - 12}:00 PM"
+    else -> "$hour:00 AM"
+}
+
+fun formatHourRangeEnd(hour: Int): String = formatHourClock(hour + 1)
+
+private fun formatTaskDueBadge(epochDay: Long?): Pair<String, Boolean>? {
+    if (epochDay == null) return null
+    val date = LocalDate.ofEpochDay(epochDay)
+    val today = LocalDate.now()
     return when {
-        end == 12 -> "12:00 PM"
-        end > 12 -> "${end - 12}:00 PM"
-        else -> "$end:00 AM"
+        date.isEqual(today) -> "Today" to false
+        date.isEqual(today.plusDays(1)) -> "Tomorrow" to false
+        date.isEqual(today.minusDays(1)) -> "Yesterday" to true
+        date.isBefore(today) -> date.format(DateTimeFormatter.ofPattern("MMM d")) to true
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d")) to false
     }
 }
+
+private data class SelectedBlockSpan(
+    val primaryBlock: WeeklyBlockEntity,
+    val category: CategoryEntity,
+    val date: LocalDate,
+    val startHour: Int,
+    val endHourInclusive: Int,
+    val combinedNote: String
+)
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -74,12 +109,16 @@ fun WeekTabContent(
     taskCategories: List<CategoryEntity>,
     weeklyBlocks: List<WeeklyBlockEntity>,
     plannedWeeks: Set<Long>,
+    tasks: List<TaskEntity>,
     onSetBlock: (weekStart: Long, dayOfWeek: Int, hour: Int, categoryId: Long) -> Unit,
     onClearBlock: (weekStart: Long, dayOfWeek: Int, hour: Int) -> Unit,
     onUpdateBlockNote: (WeeklyBlockEntity, String) -> Unit,
     onCopyPreviousWeek: (weekStart: Long) -> Unit,
     onClearWeek: (weekStart: Long) -> Unit,
-    onConfirmWeek: (weekStart: Long) -> Unit
+    onConfirmWeek: (weekStart: Long) -> Unit,
+    onToggleTask: (TaskEntity) -> Unit,
+    onSaveTask: (TaskEntity) -> Unit,
+    onEditTask: (TaskEntity) -> Unit
 ) {
     val colors = LocalLocusColors.current
     val workCats = remember(taskCategories) { taskCategories.filter { !it.shoppingMode } }
@@ -95,11 +134,6 @@ fun WeekTabContent(
     val sundayGateActive = isSundayPlanningNeeded(plannedWeeks, today) &&
         displayedMonday.isEqual(defaultMonday)
 
-    // Selected paintbrush: categoryId or null = Eraser
-    var selectedBrushCatId by remember(workCats) { mutableStateOf(workCats.firstOrNull()?.id) }
-    var editingNoteBlock by remember { mutableStateOf<WeeklyBlockEntity?>(null) }
-    var confirmClearDialog by remember { mutableStateOf(false) }
-
     val weekBlocks = remember(weeklyBlocks, weekStartEpoch) {
         weeklyBlocks.filter { it.weekStartEpochDay == weekStartEpoch }
     }
@@ -110,19 +144,98 @@ fun WeekTabContent(
         weeklyBlocks.any { it.weekStartEpochDay == prevWeekEpoch }
     }
 
+    val isPastWeekWithBlocks = displayedMonday.isBefore(defaultMonday) && weekBlocks.isNotEmpty()
+    val isLockedSchedule = plannedWeeks.contains(weekStartEpoch) || isPastWeekWithBlocks
+    var manualEditMode by remember(weekStartEpoch) { mutableStateOf(false) }
+    val isEditMode = sundayGateActive || !isLockedSchedule || manualEditMode
+
+    // Selected paintbrush: categoryId or null = Eraser
+    var selectedBrushCatId by remember(workCats) { mutableStateOf(workCats.firstOrNull()?.id) }
+    var editingNoteBlock by remember { mutableStateOf<WeeklyBlockEntity?>(null) }
+    var focusedSpan by remember { mutableStateOf<SelectedBlockSpan?>(null) }
+    var confirmClearDialog by remember { mutableStateOf(false) }
+
+    val scheduledHoursByCatId = remember(weekBlocks) {
+        weekBlocks.groupingBy { it.categoryId }.eachCount()
+    }
+
     val dateRangeLabel = remember(displayedMonday) {
         val sat = displayedMonday.plusDays(5)
         val fmt = DateTimeFormatter.ofPattern("MMM d")
         "${displayedMonday.format(fmt)} – ${sat.format(fmt)}"
     }
-    val weekSubtitle = remember(displayedMonday, defaultMonday, today) {
-        when {
+    val weekSubtitle = remember(displayedMonday, defaultMonday, today, isEditMode) {
+        val base = when {
             displayedMonday.isEqual(defaultMonday) && today.dayOfWeek == DayOfWeek.SUNDAY -> "Upcoming Week"
             displayedMonday.isEqual(defaultMonday) -> "This Week"
             displayedMonday.isEqual(defaultMonday.plusWeeks(1)) -> "Next Week"
             displayedMonday.isEqual(defaultMonday.minusWeeks(1)) -> "Last Week"
             else -> displayedMonday.year.toString()
         }
+        if (isEditMode && !sundayGateActive) "$base · Editing" else base
+    }
+
+    fun buildSpanForCell(day: Int, hour: Int): SelectedBlockSpan? {
+        val tapped = blockMap[day to hour] ?: return null
+        val cat = catMap[tapped.categoryId] ?: return null
+        var startH = hour
+        while (startH > 8 && blockMap[day to (startH - 1)]?.categoryId == tapped.categoryId) {
+            startH--
+        }
+        var endH = hour
+        while (endH < 16 && blockMap[day to (endH + 1)]?.categoryId == tapped.categoryId) {
+            endH++
+        }
+        val topBlock = blockMap[day to startH] ?: tapped
+        val notesInSpan = (startH..endH)
+            .mapNotNull { h -> blockMap[day to h]?.note?.takeIf { it.isNotBlank() } }
+            .distinct()
+            .joinToString(" · ")
+        return SelectedBlockSpan(
+            primaryBlock = topBlock,
+            category = cat,
+            date = displayedMonday.plusDays((day - 1).toLong()),
+            startHour = startH,
+            endHourInclusive = endH,
+            combinedNote = notesInSpan
+        )
+    }
+
+    if (focusedSpan != null) {
+        val span = focusedSpan!!
+        BlockFocusSheet(
+            span = span,
+            tasks = tasks,
+            onDismiss = { focusedSpan = null },
+            onSaveNote = { newNote ->
+                // Save note on top block of the contiguous span so it displays cleanly on the grid
+                for (h in (span.startHour + 1)..span.endHourInclusive) {
+                    val inner = blockMap[span.primaryBlock.dayOfWeek to h]
+                    if (inner != null && inner.note.isNotBlank()) {
+                        onUpdateBlockNote(inner, "")
+                    }
+                }
+                onUpdateBlockNote(span.primaryBlock, newNote)
+                focusedSpan = span.copy(
+                    primaryBlock = span.primaryBlock.copy(note = newNote.trim()),
+                    combinedNote = newNote.trim()
+                )
+            },
+            onToggleTask = onToggleTask,
+            onQuickAddTask = { title ->
+                onSaveTask(
+                    TaskEntity(
+                        title = title,
+                        categoryId = span.category.id,
+                        dueDateEpochDay = span.date.toEpochDay()
+                    )
+                )
+            },
+            onOpenTaskEditor = { task ->
+                focusedSpan = null
+                onEditTask(task)
+            }
+        )
     }
 
     if (editingNoteBlock != null) {
@@ -196,6 +309,8 @@ fun WeekTabContent(
         )
     }
 
+    val rowHeight = if (isEditMode) 44.dp else 56.dp
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -234,7 +349,7 @@ fun WeekTabContent(
                         )
                     }
                     Text(
-                        "Pick a category below and tap hours to block your week, or start from last week's schedule and tweak it.",
+                        "Pick a category below and tap hours to block your week, or copy last week's schedule and tweak it.",
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         color = colors.textSecondary
@@ -254,7 +369,10 @@ fun WeekTabContent(
                             }
                         }
                         Button(
-                            onClick = { onConfirmWeek(weekStartEpoch) },
+                            onClick = {
+                                manualEditMode = false
+                                onConfirmWeek(weekStartEpoch)
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accentWeek),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -267,7 +385,7 @@ fun WeekTabContent(
             }
         }
 
-        // Week Switcher Header
+        // Week Switcher & Mode Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -285,7 +403,7 @@ fun WeekTabContent(
                 Column {
                     Text(
                         text = dateRangeLabel,
-                        fontSize = 15.sp,
+                        fontSize = if (isEditMode) 15.sp else 16.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
@@ -306,116 +424,172 @@ fun WeekTabContent(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!sundayGateActive && prevWeekHasBlocks) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.bgSurface,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.clickable { onCopyPreviousWeek(weekStartEpoch) }
-                    ) {
-                        Text(
-                            "Copy Prev",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.accentWeek,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                if (isEditMode) {
+                    if (!sundayGateActive && prevWeekHasBlocks) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.bgSurface,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.clickable { onCopyPreviousWeek(weekStartEpoch) }
+                        ) {
+                            Text(
+                                "Copy Prev",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.accentWeek,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
-                }
-                if (weekBlocks.isNotEmpty()) {
+                    if (weekBlocks.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.bgSurface,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.clickable { confirmClearDialog = true }
+                        ) {
+                            Text(
+                                "Clear",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    if (!sundayGateActive && (isLockedSchedule || weekBlocks.isNotEmpty())) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.accentWeek,
+                            modifier = Modifier.clickable {
+                                manualEditMode = false
+                                if (!plannedWeeks.contains(weekStartEpoch)) {
+                                    onConfirmWeek(weekStartEpoch)
+                                }
+                            }
+                        ) {
+                            Text(
+                                "Done",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                } else {
                     Surface(
                         shape = CircleShape,
                         color = colors.bgSurface,
                         border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.clickable { confirmClearDialog = true }
+                        modifier = Modifier.clickable { manualEditMode = true }
                     ) {
-                        Text(
-                            "Clear",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "Edit Schedule",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                "Edit",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textSecondary
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Category Paintbrush Bar
-        if (workCats.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.bgSurface,
-                border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "Add a non-shopping Task category in Settings to paint weekly blocks.",
-                    fontSize = 13.sp,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(14.dp)
-                )
-            }
-        } else {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                workCats.forEach { cat ->
-                    val catColor = parseHexColor(cat.colorHex)
-                    val selected = selectedBrushCatId == cat.id
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) catColor else colors.bgSurface,
-                        border = BorderStroke(1.2.dp, if (selected) catColor else colors.border),
-                        modifier = Modifier.clickable { selectedBrushCatId = cat.id }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Category Paintbrush Bar (Only shown while setting / editing the week)
+        if (isEditMode) {
+            if (workCats.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Add a non-shopping Task category in Settings to paint weekly blocks.",
+                        fontSize = 13.sp,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    workCats.forEach { cat ->
+                        val catColor = parseHexColor(cat.colorHex)
+                        val selected = selectedBrushCatId == cat.id
+                        val hrs = scheduledHoursByCatId[cat.id] ?: 0
+                        val chipLabel = if (cat.weeklyTargetHours > 0) {
+                            "${cat.name} · $hrs/${cat.weeklyTargetHours}h"
+                        } else {
+                            cat.name
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (selected) catColor else colors.bgSurface,
+                            border = BorderStroke(1.2.dp, if (selected) catColor else colors.border),
+                            modifier = Modifier.clickable { selectedBrushCatId = cat.id }
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (selected) Color.White else catColor)
-                            )
-                            Text(
-                                text = cat.name,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) Color.White else colors.textPrimary
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) Color.White else catColor)
+                                )
+                                Text(
+                                    text = chipLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) Color.White else colors.textPrimary
+                                )
+                            }
                         }
                     }
-                }
-                // Eraser chip
-                val eraserSelected = selectedBrushCatId == null
-                Surface(
-                    shape = CircleShape,
-                    color = if (eraserSelected) colors.textSecondary else colors.bgSurface,
-                    border = BorderStroke(1.2.dp, if (eraserSelected) colors.textSecondary else colors.border),
-                    modifier = Modifier.clickable { selectedBrushCatId = null }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    // Eraser chip
+                    val eraserSelected = selectedBrushCatId == null
+                    Surface(
+                        shape = CircleShape,
+                        color = if (eraserSelected) colors.textSecondary else colors.bgSurface,
+                        border = BorderStroke(1.2.dp, if (eraserSelected) colors.textSecondary else colors.border),
+                        modifier = Modifier.clickable { selectedBrushCatId = null }
                     ) {
-                        Icon(
-                            Icons.Rounded.Backspace,
-                            contentDescription = "Eraser",
-                            tint = if (eraserSelected) Color.White else colors.textSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            "Erase",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (eraserSelected) Color.White else colors.textSecondary
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Backspace,
+                                contentDescription = "Eraser",
+                                tint = if (eraserSelected) Color.White else colors.textSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                "Erase",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (eraserSelected) Color.White else colors.textSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -423,16 +597,22 @@ fun WeekTabContent(
 
         // 6-Day (Mon–Sat) x 9-Hour (8 AM–5 PM) Calendar Grid
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = colors.bgSurface,
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(top = 10.dp, bottom = 10.dp, start = 6.dp, end = 8.dp)) {
-                // Day headers
+            Column(
+                modifier = Modifier.padding(
+                    top = if (isEditMode) 10.dp else 12.dp,
+                    bottom = if (isEditMode) 10.dp else 12.dp,
+                    start = 6.dp,
+                    end = 8.dp
+                )
+            ) {
                 val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Spacer(Modifier.width(34.dp))
@@ -445,13 +625,13 @@ fun WeekTabContent(
                         ) {
                             Text(
                                 text = name,
-                                fontSize = 11.sp,
+                                fontSize = if (isEditMode) 11.sp else 12.sp,
                                 fontWeight = if (isTodayCol) FontWeight.Bold else FontWeight.SemiBold,
                                 color = if (isTodayCol) colors.accentWeek else colors.textSecondary
                             )
                             Text(
                                 text = colDate.dayOfMonth.toString(),
-                                fontSize = 10.5.sp,
+                                fontSize = if (isEditMode) 10.5.sp else 11.sp,
                                 fontWeight = if (isTodayCol) FontWeight.Bold else FontWeight.Normal,
                                 color = if (isTodayCol) colors.accentWeek else colors.textMuted
                             )
@@ -462,12 +642,12 @@ fun WeekTabContent(
                 // Hour rows: 8 AM .. 4 PM (ending at 5 PM)
                 for (hour in 8..16) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        modifier = Modifier.fillMaxWidth().height(rowHeight),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = formatHourShort(hour),
-                            fontSize = 10.5.sp,
+                            fontSize = if (isEditMode) 10.5.sp else 11.sp,
                             color = colors.textMuted,
                             textAlign = TextAlign.End,
                             modifier = Modifier.width(34.dp).padding(end = 6.dp)
@@ -482,8 +662,9 @@ fun WeekTabContent(
                             val isNowCell = displayedMonday.plusDays((day - 1).toLong()).isEqual(today) &&
                                 nowTime.hour == hour
 
-                            val topCorner = if (sameAbove) 0.dp else 6.dp
-                            val bottomCorner = if (sameBelow) 0.dp else 6.dp
+                            val cornerRadius = if (isEditMode) 6.dp else 8.dp
+                            val topCorner = if (sameAbove) 0.dp else cornerRadius
+                            val bottomCorner = if (sameBelow) 0.dp else cornerRadius
                             val topPad = if (sameAbove) 0.dp else 1.5.dp
                             val bottomPad = if (sameBelow) 0.dp else 1.5.dp
                             val shape = RoundedCornerShape(
@@ -494,9 +675,9 @@ fun WeekTabContent(
                             )
 
                             val fillColor = when {
-                                cat != null -> parseHexColor(cat.colorHex).copy(alpha = if (colors.isDark) 0.85f else 0.90f)
-                                isNowCell -> colors.accentWeek.copy(alpha = 0.12f)
-                                else -> colors.bgSurfaceAlt.copy(alpha = 0.55f)
+                                cat != null -> parseHexColor(cat.colorHex).copy(alpha = if (colors.isDark) 0.88f else 0.92f)
+                                isNowCell -> colors.accentWeek.copy(alpha = 0.13f)
+                                else -> colors.bgSurfaceAlt.copy(alpha = if (isEditMode) 0.55f else 0.35f)
                             }
 
                             Box(
@@ -512,59 +693,68 @@ fun WeekTabContent(
                                     .clip(shape)
                                     .background(fillColor)
                                     .then(
-                                        if (isNowCell) Modifier.border(1.5.dp, colors.textPrimary.copy(alpha = 0.7f), shape)
+                                        if (isNowCell) Modifier.border(1.8.dp, colors.textPrimary.copy(alpha = 0.78f), shape)
                                         else Modifier
                                     )
                                     .combinedClickable(
                                         onClick = {
-                                            val brush = selectedBrushCatId
-                                            if (brush == null) {
-                                                if (block != null) onClearBlock(weekStartEpoch, day, hour)
-                                            } else if (block?.categoryId == brush) {
-                                                onClearBlock(weekStartEpoch, day, hour)
-                                            } else {
-                                                onSetBlock(weekStartEpoch, day, hour, brush)
+                                            if (isEditMode) {
+                                                val brush = selectedBrushCatId
+                                                if (brush == null) {
+                                                    if (block != null) onClearBlock(weekStartEpoch, day, hour)
+                                                } else if (block?.categoryId == brush) {
+                                                    onClearBlock(weekStartEpoch, day, hour)
+                                                } else {
+                                                    onSetBlock(weekStartEpoch, day, hour, brush)
+                                                }
+                                            } else if (block != null && cat != null) {
+                                                focusedSpan = buildSpanForCell(day, hour)
                                             }
                                         },
                                         onLongClick = {
-                                            if (block != null) {
+                                            if (isEditMode && block != null) {
                                                 editingNoteBlock = block
+                                            } else if (!isEditMode && block != null && cat != null) {
+                                                focusedSpan = buildSpanForCell(day, hour)
                                             }
                                         }
                                     )
-                                    .padding(horizontal = 3.dp, vertical = 2.dp),
+                                    .padding(
+                                        horizontal = if (isEditMode) 3.dp else 4.dp,
+                                        vertical = if (isEditMode) 2.dp else 3.dp
+                                    ),
                                 contentAlignment = Alignment.TopStart
                             ) {
                                 if (block != null && cat != null && !sameAbove) {
-                                    Column {
+                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
                                             text = cat.name,
-                                            fontSize = 9.5.sp,
+                                            fontSize = if (isEditMode) 9.5.sp else 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            lineHeight = 11.sp
+                                            lineHeight = if (isEditMode) 11.sp else 13.sp
                                         )
                                         if (block.note.isNotBlank()) {
                                             Text(
                                                 text = block.note,
-                                                fontSize = 8.5.sp,
-                                                color = Color.White.copy(alpha = 0.88f),
-                                                maxLines = 1,
+                                                fontSize = if (isEditMode) 8.5.sp else 9.5.sp,
+                                                color = Color.White.copy(alpha = 0.90f),
+                                                maxLines = if (isEditMode) 1 else 2,
                                                 overflow = TextOverflow.Ellipsis,
-                                                lineHeight = 10.sp
+                                                lineHeight = if (isEditMode) 10.sp else 11.5.sp
                                             )
                                         }
                                     }
                                 } else if (block != null && block.note.isNotBlank() && sameAbove) {
                                     Text(
                                         text = block.note,
-                                        fontSize = 8.5.sp,
-                                        color = Color.White.copy(alpha = 0.88f),
+                                        fontSize = if (isEditMode) 8.5.sp else 9.5.sp,
+                                        color = Color.White.copy(alpha = 0.90f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        lineHeight = 10.sp
+                                        lineHeight = if (isEditMode) 10.sp else 11.5.sp
                                     )
                                 }
                             }
@@ -574,58 +764,598 @@ fun WeekTabContent(
             }
         }
 
-        // Weekly Hours Summary
-        val hoursByCat = remember(weekBlocks, catMap) {
-            weekBlocks.groupingBy { it.categoryId }.eachCount()
-                .entries
-                .mapNotNull { (catId, hrs) -> catMap[catId]?.let { it to hrs } }
-                .sortedByDescending { it.second }
+        // Weekly Hours & Target Summary
+        val summaryItems = remember(workCats, scheduledHoursByCatId, isEditMode) {
+            workCats.mapNotNull { cat ->
+                val hrs = scheduledHoursByCatId[cat.id] ?: 0
+                if (hrs > 0 || (cat.weeklyTargetHours > 0 && isEditMode) || cat.weeklyTargetHours > 0) {
+                    cat to hrs
+                } else null
+            }.filter { (cat, hrs) ->
+                hrs > 0 || cat.weeklyTargetHours > 0
+            }
         }
-        if (hoursByCat.isNotEmpty()) {
+
+        if (summaryItems.isNotEmpty()) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                hoursByCat.forEach { (cat, hrs) ->
+                summaryItems.forEach { (cat, hrs) ->
+                    val catColor = parseHexColor(cat.colorHex)
+                    val target = cat.weeklyTargetHours
+                    val targetMet = target > 0 && hrs >= target
+                    val label = if (target > 0) {
+                        "${cat.name} · $hrs / ${target}h"
+                    } else {
+                        "${cat.name} · ${hrs}h"
+                    }
                     Surface(
                         shape = CircleShape,
-                        color = colors.bgSurface,
-                        border = BorderStroke(1.dp, colors.border)
+                        color = if (targetMet) catColor.copy(alpha = 0.13f) else colors.bgSurface,
+                        border = BorderStroke(1.dp, if (targetMet) catColor.copy(alpha = 0.55f) else colors.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(parseHexColor(cat.colorHex))
+                                    .background(catColor)
                             )
                             Text(
-                                "${cat.name} · ${hrs}h",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.textSecondary
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (targetMet) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (targetMet) colors.textPrimary else colors.textSecondary
                             )
+                            if (targetMet) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = "Target reached",
+                                    tint = catColor,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Text(
-            text = "Tip: Tap cells to paint or erase · Long-press a block to add a note",
-            fontSize = 11.5.sp,
-            color = colors.textMuted,
-            modifier = Modifier.padding(start = 4.dp)
-        )
+        if (isEditMode) {
+            Text(
+                text = "Tip: Tap cells to paint or erase · Long-press a block to add a note",
+                fontSize = 11.5.sp,
+                color = colors.textMuted,
+                modifier = Modifier.padding(start = 4.dp)
+            )
+        }
     }
 }
 
+/* ============================================================================
+   BLOCK FOCUS BOTTOM SHEET (WEEK <-> TASKS INTEGRATION A)
+   ============================================================================ */
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BlockFocusSheet(
+    span: SelectedBlockSpan,
+    tasks: List<TaskEntity>,
+    onDismiss: () -> Unit,
+    onSaveNote: (String) -> Unit,
+    onToggleTask: (TaskEntity) -> Unit,
+    onQuickAddTask: (String) -> Unit,
+    onOpenTaskEditor: (TaskEntity) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val scale = LocalFontScale.current
+    val catColor = parseHexColor(span.category.colorHex)
+    val durationHrs = (span.endHourInclusive - span.startHour + 1).coerceAtLeast(1)
+    val dayFmt = remember(span.date) { span.date.format(DateTimeFormatter.ofPattern("EEE, MMM d")) }
+    val timeLabel = "${formatHourClock(span.startHour)} – ${formatHourRangeEnd(span.endHourInclusive)} (${durationHrs}h)"
+
+    var noteText by remember(span.primaryBlock, span.combinedNote) { mutableStateOf(span.combinedNote) }
+    var newTaskTitle by remember { mutableStateOf("") }
+
+    val openCategoryTasks = remember(tasks, span.category.id) {
+        tasks.filter { !it.completed && it.categoryId == span.category.id }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (noteText.trim() != span.combinedNote.trim()) {
+                onSaveNote(noteText)
+            }
+            onDismiss()
+        },
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(catColor)
+                )
+                Column {
+                    Text(
+                        text = span.category.name,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "$dayFmt · $timeLabel",
+                        fontSize = 12.5.sp,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            // Focus Note field
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = { noteText = it },
+                label = { Text("Block focus note") },
+                placeholder = { Text("Optional focus for this block…") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onSaveNote(noteText) }),
+                trailingIcon = {
+                    if (noteText.trim() != span.combinedNote.trim()) {
+                        TextButton(onClick = { onSaveNote(noteText) }) {
+                            Text("Save", color = catColor, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            HorizontalDivider(color = colors.border)
+
+            // Open Tasks Header + Quick Add
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "OPEN TASKS (${openCategoryTasks.size})",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    color = colors.textMuted
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = newTaskTitle,
+                    onValueChange = { newTaskTitle = it },
+                    placeholder = { Text("Add task to ${span.category.name}…") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (newTaskTitle.isNotBlank()) {
+                            onQuickAddTask(newTaskTitle.trim())
+                            newTaskTitle = ""
+                        }
+                    }),
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                FilledIconButton(
+                    onClick = {
+                        if (newTaskTitle.isNotBlank()) {
+                            onQuickAddTask(newTaskTitle.trim())
+                            newTaskTitle = ""
+                        }
+                    },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = catColor),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Add Task", tint = Color.White)
+                }
+            }
+
+            if (openCategoryTasks.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.bgSurfaceAlt,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No open tasks in ${span.category.name}.",
+                        fontSize = 13.5.sp,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.bgSurfaceAlt.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        openCategoryTasks.forEachIndexed { idx, task ->
+                            val dueInfo = formatTaskDueBadge(task.dueDateEpochDay)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenTaskEditor(task) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .border(1.8.dp, catColor, CircleShape)
+                                        .clickable { onToggleTask(task) }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = task.title,
+                                        fontSize = (14 * scale).sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (task.recurrence != RecurrenceRule.NONE) {
+                                        Text(
+                                            text = "↻ ${formatRecurrenceLabel(task.recurrence, task.recurrenceInterval)}",
+                                            fontSize = (11 * scale).sp,
+                                            color = colors.accentTasks
+                                        )
+                                    }
+                                }
+                                if (dueInfo != null) {
+                                    Text(
+                                        text = dueInfo.first,
+                                        fontSize = (11.5 * scale).sp,
+                                        fontWeight = if (dueInfo.second) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (dueInfo.second) colors.danger else colors.textMuted
+                                    )
+                                }
+                            }
+                            if (idx < openCategoryTasks.lastIndex) {
+                                HorizontalDivider(color = colors.border)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ============================================================================
+   FULL-SPECTRUM HSV COLOR PICKER & CATEGORY SETTINGS DIALOGS
+   ============================================================================ */
+
+private fun hexToHsv(hex: String): FloatArray {
+    val hsv = FloatArray(3)
+    val parsed = runCatching { android.graphics.Color.parseColor(hex) }
+        .getOrDefault(android.graphics.Color.parseColor("#4F6D8A"))
+    android.graphics.Color.colorToHSV(parsed, hsv)
+    return hsv
+}
+
+private fun hsvToHex(h: Float, s: Float, v: Float): String {
+    val c = android.graphics.Color.HSVToColor(
+        floatArrayOf(h.coerceIn(0f, 360f), s.coerceIn(0f, 1f), v.coerceIn(0f, 1f))
+    )
+    return String.format("#%06X", 0xFFFFFF and c)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HsvColorPicker(
+    colorHex: String,
+    previewName: String,
+    onColorChange: (String) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    val initialHsv = remember { hexToHsv(colorHex) }
+    var hue by remember { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember { mutableFloatStateOf(initialHsv[1]) }
+    var bri by remember { mutableFloatStateOf(initialHsv[2]) }
+    val latestOnColorChange by rememberUpdatedState(onColorChange)
+
+    val activeColor = parseHexColor(colorHex)
+    val pureHueColor = remember(hue) {
+        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+    }
+    val rainbowBrush = remember {
+        Brush.horizontalGradient(
+            listOf(
+                Color(0xFFFF0000),
+                Color(0xFFFFFF00),
+                Color(0xFF00FF00),
+                Color(0xFF00FFFF),
+                Color(0xFF0000FF),
+                Color(0xFFFF00FF),
+                Color(0xFFFF0000)
+            )
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Live Block Contrast Preview
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = activeColor,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = previewName.ifBlank { "Category Preview" },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = colorHex.uppercase(),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textMuted
+            )
+        }
+
+        // 2D Saturation (X) x Brightness/Value (Y) Picker Square
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(145.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        sat = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        bri = (1f - (offset.y / size.height.toFloat())).coerceIn(0f, 1f)
+                        latestOnColorChange(hsvToHex(hue, sat, bri))
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        sat = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        bri = (1f - (change.position.y / size.height.toFloat())).coerceIn(0f, 1f)
+                        latestOnColorChange(hsvToHex(hue, sat, bri))
+                    }
+                }
+        ) {
+            drawRect(brush = Brush.horizontalGradient(listOf(Color.White, pureHueColor)))
+            drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+            val cx = sat * size.width
+            val cy = (1f - bri) * size.height
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.5f),
+                radius = 9.5.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 3.dp.toPx())
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 8.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 2.5.dp.toPx())
+            )
+        }
+
+        // Rainbow Hue Slider Bar
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+                .clip(CircleShape)
+                .border(1.dp, colors.border, CircleShape)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        hue = ((offset.x / size.width.toFloat()).coerceIn(0f, 1f)) * 360f
+                        latestOnColorChange(hsvToHex(hue, sat, bri))
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        hue = ((change.position.x / size.width.toFloat()).coerceIn(0f, 1f)) * 360f
+                        latestOnColorChange(hsvToHex(hue, sat, bri))
+                    }
+                }
+        ) {
+            drawRect(brush = rainbowBrush)
+            val hx = (hue / 360f).coerceIn(0f, 1f) * size.width
+            val hy = size.height / 2f
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.45f),
+                radius = 10.dp.toPx(),
+                center = Offset(hx, hy),
+                style = Stroke(width = 3.dp.toPx())
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 8.5.dp.toPx(),
+                center = Offset(hx, hy),
+                style = Stroke(width = 2.5.dp.toPx())
+            )
+        }
+
+        // Quick-start Swatches
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            CuratedPalette.forEach { (_, presetHex) ->
+                val picked = colorHex.equals(presetHex, ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(parseHexColor(presetHex))
+                        .border(
+                            width = if (picked) 2.dp else 0.dp,
+                            color = if (picked) colors.textPrimary else Color.Transparent,
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            val hsv = hexToHsv(presetHex)
+                            hue = hsv[0]
+                            sat = hsv[1]
+                            bri = hsv[2]
+                            latestOnColorChange(presetHex)
+                        }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ColorPickerDialog(
+    initialHex: String,
+    previewName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    var tempHex by remember(initialHex) { mutableStateOf(initialHex) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        title = { Text("Pick Category Color", fontWeight = FontWeight.Bold, color = colors.textPrimary) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                HsvColorPicker(
+                    colorHex = tempHex,
+                    previewName = previewName,
+                    onColorChange = { tempHex = it }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(tempHex) }) {
+                Text("Select", color = colors.accentTasks, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+fun TargetHoursStepper(
+    hours: Int,
+    accent: Color,
+    onHoursChange: (Int) -> Unit
+) {
+    val colors = LocalLocusColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.bgSurfaceAlt,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    text = "Weekly Target Hours",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (hours == 0) "Optional (none set)" else "Shown while setting week",
+                    fontSize = 11.sp,
+                    color = colors.textMuted
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable { if (hours > 0) onHoursChange(hours - 1) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("−", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
+                    }
+                }
+                Text(
+                    text = if (hours == 0) "Off" else "${hours}h",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (hours == 0) colors.textMuted else accent,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(min = 34.dp)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable { if (hours < 54) onHoursChange(hours + 1) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("+", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.textPrimary)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun EditCategoryDialog(
     category: CategoryEntity,
@@ -636,13 +1366,18 @@ fun EditCategoryDialog(
     var name by remember(category) { mutableStateOf(category.name) }
     var colorHex by remember(category) { mutableStateOf(category.colorHex) }
     var shoppingMode by remember(category) { mutableStateOf(category.shoppingMode) }
+    var targetHours by remember(category) { mutableIntStateOf(category.weeklyTargetHours) }
+    val accent = colors.accentFor(category.module)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.bgSurface,
         title = { Text("Edit Category", fontWeight = FontWeight.Bold, color = colors.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -651,27 +1386,14 @@ fun EditCategoryDialog(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
+
                 Text("Color", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CuratedPalette.forEach { (_, hex) ->
-                        val picked = colorHex.equals(hex, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(parseHexColor(hex))
-                                .border(
-                                    width = if (picked) 2.5.dp else 0.dp,
-                                    color = if (picked) colors.textPrimary else Color.Transparent,
-                                    shape = CircleShape
-                                )
-                                .clickable { colorHex = hex }
-                        )
-                    }
-                }
+                HsvColorPicker(
+                    colorHex = colorHex,
+                    previewName = name.ifBlank { category.name },
+                    onColorChange = { colorHex = it }
+                )
+
                 if (category.module == AppModule.TASKS) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -685,22 +1407,31 @@ fun EditCategoryDialog(
                             accent = colors.accentTasks
                         )
                     }
+                    if (!shoppingMode) {
+                        TargetHoursStepper(
+                            hours = targetHours,
+                            accent = colors.accentWeek,
+                            onHoursChange = { targetHours = it }
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 if (name.isNotBlank()) {
+                    val isShop = if (category.module == AppModule.TASKS) shoppingMode else false
                     onSave(
                         category.copy(
                             name = name.trim(),
                             colorHex = colorHex,
-                            shoppingMode = if (category.module == AppModule.TASKS) shoppingMode else false
+                            shoppingMode = isShop,
+                            weeklyTargetHours = if (category.module == AppModule.TASKS && !isShop) targetHours else 0
                         )
                     )
                 }
             }) {
-                Text("Save", color = colors.accentFor(category.module), fontWeight = FontWeight.Bold)
+                Text("Save", color = accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

@@ -57,7 +57,8 @@ data class CategoryEntity(
     val name: String,
     val colorHex: String,
     val shoppingMode: Boolean = false,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val weeklyTargetHours: Int = 0
 )
 
 @Entity(
@@ -349,7 +350,7 @@ interface CommonplaceDao {
         WeeklyBlockEntity::class,
         PlannedWeekEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(LocusTypeConverters::class)
@@ -399,6 +400,12 @@ abstract class LocusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE categories ADD COLUMN weeklyTargetHours INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): LocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -406,7 +413,7 @@ abstract class LocusDatabase : RoomDatabase() {
                     LocusDatabase::class.java,
                     "locus.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }

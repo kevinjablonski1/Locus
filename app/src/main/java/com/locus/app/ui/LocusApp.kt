@@ -587,12 +587,16 @@ fun LocusApp(
                             taskCategories = taskCats,
                             weeklyBlocks = weeklyBlocks,
                             plannedWeeks = plannedWeeks,
+                            tasks = tasks,
                             onSetBlock = viewModel::setWeeklyBlock,
                             onClearBlock = viewModel::clearWeeklyBlock,
                             onUpdateBlockNote = viewModel::updateWeeklyBlockNote,
                             onCopyPreviousWeek = viewModel::copyPreviousWeek,
                             onClearWeek = viewModel::clearWeekBlocks,
-                            onConfirmWeek = viewModel::confirmWeekPlanned
+                            onConfirmWeek = viewModel::confirmWeekPlanned,
+                            onToggleTask = viewModel::toggleTask,
+                            onSaveTask = viewModel::saveTask,
+                            onEditTask = { editingTask = it }
                         )
                         NavTab.IDEAS -> IdeasFeed(
                             ideas = ideas,
@@ -2613,7 +2617,7 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onToggleDark: (Boolean) -> Unit,
     onSetFontScale: (FontScaleOption) -> Unit,
-    onAddCategory: (AppModule, String, String, Boolean) -> Unit,
+    onAddCategory: (AppModule, String, String, Boolean, Int) -> Unit,
     onUpdateCategory: (CategoryEntity) -> Unit,
     onMoveCategory: (CategoryEntity, Int) -> Unit,
     onDeleteCategory: (CategoryEntity) -> Unit
@@ -2623,6 +2627,8 @@ private fun SettingsScreen(
     var newCatName by remember { mutableStateOf("") }
     var newCatColor by remember { mutableStateOf(CuratedPalette.first().second) }
     var newCatShopping by remember { mutableStateOf(false) }
+    var newCatTargetHours by remember { mutableIntStateOf(0) }
+    var showNewColorPicker by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
 
     if (editingCategory != null) {
@@ -2632,6 +2638,18 @@ private fun SettingsScreen(
             onSave = { updated ->
                 onUpdateCategory(updated)
                 editingCategory = null
+            }
+        )
+    }
+
+    if (showNewColorPicker) {
+        ColorPickerDialog(
+            initialHex = newCatColor,
+            previewName = newCatName.ifBlank { "New Category" },
+            onDismiss = { showNewColorPicker = false },
+            onConfirm = { pickedHex ->
+                newCatColor = pickedHex
+                showNewColorPicker = false
             }
         )
     }
@@ -2895,10 +2913,28 @@ private fun SettingsScreen(
                                         .weight(1f)
                                         .clickable { editingCategory = cat },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(cat.colorHex))
+                                            .border(1.dp, colors.border, CircleShape)
+                                    )
                                     Text(cat.name, fontSize = 14.sp, color = colors.textPrimary)
+                                    if (cat.module == AppModule.TASKS && !cat.shoppingMode && cat.weeklyTargetHours > 0) {
+                                        Text(
+                                            text = "${cat.weeklyTargetHours}h",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.accentWeek,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.accentWeek.copy(alpha = 0.14f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
                                     Icon(
                                         Icons.Rounded.Edit,
                                         contentDescription = "Edit Category",
@@ -2957,23 +2993,41 @@ private fun SettingsScreen(
                             shape = RoundedCornerShape(12.dp)
                         )
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bgSurfaceAlt,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showNewColorPicker = true }
                         ) {
-                            CuratedPalette.forEach { (_, hex) ->
-                                val picked = newCatColor == hex
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(hex))
-                                        .border(
-                                            width = if (picked) 2.5.dp else 0.dp,
-                                            color = if (picked) colors.textPrimary else Color.Transparent,
-                                            shape = CircleShape
-                                        )
-                                        .clickable { newCatColor = hex }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(newCatColor))
+                                            .border(1.dp, colors.border, CircleShape)
+                                    )
+                                    Text(
+                                        text = "Category Color (${newCatColor.uppercase()})",
+                                        fontSize = 13.5.sp,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "Pick Color…",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentFor(selectedMod)
                                 )
                             }
                         }
@@ -2991,14 +3045,22 @@ private fun SettingsScreen(
                                     accent = colors.accentTasks
                                 )
                             }
+                            if (!newCatShopping) {
+                                TargetHoursStepper(
+                                    hours = newCatTargetHours,
+                                    accent = colors.accentWeek,
+                                    onHoursChange = { newCatTargetHours = it }
+                                )
+                            }
                         }
 
                         Button(
                             onClick = {
                                 if (newCatName.isNotBlank()) {
-                                    onAddCategory(selectedMod, newCatName, newCatColor, newCatShopping)
+                                    onAddCategory(selectedMod, newCatName, newCatColor, newCatShopping, newCatTargetHours)
                                     newCatName = ""
                                     newCatShopping = false
+                                    newCatTargetHours = 0
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accentFor(selectedMod)),
