@@ -222,15 +222,6 @@ fun WeekTabContent(
                 )
             },
             onToggleTask = onToggleTask,
-            onQuickAddTask = { title ->
-                onSaveTask(
-                    TaskEntity(
-                        title = title,
-                        categoryId = span.category.id,
-                        dueDateEpochDay = span.date.toEpochDay()
-                    )
-                )
-            },
             onOpenTaskEditor = { task ->
                 focusedSpan = null
                 onEditTask(task)
@@ -850,7 +841,6 @@ private fun BlockFocusSheet(
     onDismiss: () -> Unit,
     onSaveNote: (String) -> Unit,
     onToggleTask: (TaskEntity) -> Unit,
-    onQuickAddTask: (String) -> Unit,
     onOpenTaskEditor: (TaskEntity) -> Unit
 ) {
     val colors = LocalLocusColors.current
@@ -861,10 +851,23 @@ private fun BlockFocusSheet(
     val timeLabel = "${formatHourClock(span.startHour)} – ${formatHourRangeEnd(span.endHourInclusive)} (${durationHrs}h)"
 
     var noteText by remember(span.primaryBlock, span.combinedNote) { mutableStateOf(span.combinedNote) }
-    var newTaskTitle by remember { mutableStateOf("") }
 
-    val openCategoryTasks = remember(tasks, span.category.id) {
-        tasks.filter { !it.completed && it.categoryId == span.category.id }
+    val weekMonday = remember(span.date) { span.date.with(DayOfWeek.MONDAY) }
+    val weekStartEpoch = remember(weekMonday) { weekMonday.toEpochDay() }
+    val weekEndEpoch = remember(weekMonday) { weekMonday.plusDays(6).toEpochDay() }
+    val currentTargetMon = remember { targetWeekMonday(LocalDate.now()).toEpochDay() }
+
+    val dueThisWeekTasks = remember(tasks, span.category.id, weekStartEpoch, weekEndEpoch, currentTargetMon) {
+        tasks.filter { task ->
+            !task.completed &&
+                task.categoryId == span.category.id &&
+                task.dueDateEpochDay != null &&
+                if (weekStartEpoch == currentTargetMon) {
+                    task.dueDateEpochDay <= weekEndEpoch
+                } else {
+                    task.dueDateEpochDay in weekStartEpoch..weekEndEpoch
+                }
+        }
     }
 
     ModalBottomSheet(
@@ -933,63 +936,23 @@ private fun BlockFocusSheet(
 
             HorizontalDivider(color = colors.border)
 
-            // Open Tasks Header + Quick Add
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "OPEN TASKS (${openCategoryTasks.size})",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
-                    color = colors.textMuted
-                )
-            }
+            // Tasks Due This Week Header & List
+            Text(
+                text = "DUE THIS WEEK (${dueThisWeekTasks.size})",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                color = colors.textMuted
+            )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = newTaskTitle,
-                    onValueChange = { newTaskTitle = it },
-                    placeholder = { Text("Add task to ${span.category.name}…") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (newTaskTitle.isNotBlank()) {
-                            onQuickAddTask(newTaskTitle.trim())
-                            newTaskTitle = ""
-                        }
-                    }),
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                FilledIconButton(
-                    onClick = {
-                        if (newTaskTitle.isNotBlank()) {
-                            onQuickAddTask(newTaskTitle.trim())
-                            newTaskTitle = ""
-                        }
-                    },
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = catColor),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add Task", tint = Color.White)
-                }
-            }
-
-            if (openCategoryTasks.isEmpty()) {
+            if (dueThisWeekTasks.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.bgSurfaceAlt,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No open tasks in ${span.category.name}.",
+                        text = "No tasks due this week in ${span.category.name}.",
                         fontSize = 13.5.sp,
                         color = colors.textMuted,
                         modifier = Modifier.padding(16.dp)
@@ -1003,7 +966,7 @@ private fun BlockFocusSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
-                        openCategoryTasks.forEachIndexed { idx, task ->
+                        dueThisWeekTasks.forEachIndexed { idx, task ->
                             val dueInfo = formatTaskDueBadge(task.dueDateEpochDay)
                             Row(
                                 modifier = Modifier
@@ -1046,7 +1009,7 @@ private fun BlockFocusSheet(
                                     )
                                 }
                             }
-                            if (idx < openCategoryTasks.lastIndex) {
+                            if (idx < dueThisWeekTasks.lastIndex) {
                                 HorizontalDivider(color = colors.border)
                             }
                         }

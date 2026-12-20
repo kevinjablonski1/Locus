@@ -20,7 +20,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -48,6 +50,7 @@ import java.time.Instant
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.temporal.TemporalAdjusters
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -114,6 +117,7 @@ fun LocusApp(
     val whisperProgress by viewModel.whisperProgress.collectAsStateWithLifecycle()
     val whisperStatus by viewModel.whisperStatus.collectAsStateWithLifecycle()
     val toastEvent by viewModel.toastEvent.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(NavTab.TASKS) }
     var selectedTaskCat by remember { mutableStateOf<Long?>(null) }
@@ -310,6 +314,26 @@ fun LocusApp(
                                     IconButton(onClick = { activeCpId = activeCommonplace.random().entry.id }) {
                                         Icon(Icons.Rounded.Shuffle, contentDescription = "Random Passage", tint = colors.textSecondary)
                                     }
+                                }
+                                val syncRotation = if (isSyncing) {
+                                    val transition = rememberInfiniteTransition(label = "sync_spin")
+                                    val angle by transition.animateFloat(
+                                        initialValue = 0f,
+                                        targetValue = -360f,
+                                        animationSpec = infiniteRepeatable(
+                                            animation = tween(durationMillis = 750, easing = LinearEasing)
+                                        ),
+                                        label = "sync_angle"
+                                    )
+                                    angle
+                                } else 0f
+                                IconButton(onClick = { viewModel.syncNow() }) {
+                                    Icon(
+                                        Icons.Rounded.Sync,
+                                        contentDescription = "Sync",
+                                        tint = if (isSyncing) activeAccent else colors.textSecondary,
+                                        modifier = Modifier.rotate(syncRotation)
+                                    )
                                 }
                                 IconButton(onClick = { showSearch = true }) {
                                     Icon(Icons.Rounded.Search, contentDescription = "Search", tint = colors.textSecondary)
@@ -1225,8 +1249,18 @@ private fun TaskEditorSheet(
 
     val selectedCat = categories.find { it.id == categoryId }
     val isShopping = selectedCat?.shoppingMode == true
-    val today = remember { LocalDate.now().toEpochDay() }
-    val presetEpochs = remember(today) { setOf<Long?>(null, today, today + 1, today + 7) }
+    val todayDate = remember { LocalDate.now() }
+    val today = remember(todayDate) { todayDate.toEpochDay() }
+    val upcomingSaturday = remember(todayDate) {
+        todayDate.with(TemporalAdjusters.next(DayOfWeek.SATURDAY)).toEpochDay()
+    }
+    val endOfMonth = remember(todayDate) {
+        todayDate.with(TemporalAdjusters.lastDayOfMonth()).toEpochDay()
+    }
+    var selectedPresetLabel by remember { mutableStateOf<String?>(null) }
+    val presetEpochs = remember(today, upcomingSaturday, endOfMonth) {
+        setOf<Long?>(null, today, today + 1, upcomingSaturday, endOfMonth)
+    }
     val isCustomDate = dueDate != null && !presetEpochs.contains(dueDate)
     val customDateLabel = remember(dueDate) {
         if (dueDate == null) "Pick Date…"
@@ -1331,15 +1365,22 @@ private fun TaskEditorSheet(
                         "No Date" to null,
                         "Today" to today,
                         "Tomorrow" to today + 1,
-                        "Next Week" to today + 7
+                        "This Week" to upcomingSaturday,
+                        "This Month" to endOfMonth
                     )
+                    val activePresetLabel = selectedPresetLabel?.takeIf { lbl ->
+                        options.any { it.first == lbl && it.second == dueDate }
+                    } ?: options.firstOrNull { it.second == dueDate }?.first
                     options.forEach { (label, epoch) ->
                         CategoryFilterChip(
                             label = label,
                             colorHex = null,
-                            selected = dueDate == epoch,
+                            selected = !isCustomDate && activePresetLabel == label,
                             accent = colors.accentTasks,
-                            onClick = { dueDate = epoch }
+                            onClick = {
+                                selectedPresetLabel = label
+                                dueDate = epoch
+                            }
                         )
                     }
                     Surface(

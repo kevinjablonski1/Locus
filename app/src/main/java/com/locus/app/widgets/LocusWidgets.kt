@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -38,6 +39,7 @@ import com.locus.app.MainActivity
 import com.locus.app.data.local.AppModule
 import com.locus.app.data.local.LocusDatabase
 import com.locus.app.data.preferences.LocusPreferences
+import com.locus.app.ui.theme.parseHexColor
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -75,6 +77,7 @@ class LocusTasksWidget : GlanceAppWidget() {
         val db = LocusDatabase.getInstance(context)
         val darkMode = LocusPreferences(context).userPrefs.first().darkMode
         val categories = db.categoryDao().getAllSnapshot().filter { it.module == AppModule.TASKS }
+        val catMap = categories.associateBy { it.id }
         val shoppingCats = categories.filter { it.shoppingMode }
         val allTasks = db.taskDao().getAllSnapshot()
         val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
@@ -175,6 +178,7 @@ class LocusTasksWidget : GlanceAppWidget() {
                             val overdueLabel = if (activeShoppingCat == null && task.dueDateEpochDay != null && task.dueDateEpochDay < todayEpoch) {
                                 LocalDate.ofEpochDay(task.dueDateEpochDay).format(DateTimeFormatter.ofPattern("MMM d"))
                             } else null
+                            val taskCat = if (activeShoppingCat == null) task.categoryId?.let { catMap[it] } else null
 
                             Row(
                                 modifier = GlanceModifier
@@ -201,6 +205,28 @@ class LocusTasksWidget : GlanceAppWidget() {
                                         .defaultWeight()
                                         .clickable(actionStartActivity(openAppIntent))
                                 )
+                                if (taskCat != null) {
+                                    val catColor = parseHexColor(taskCat.colorHex)
+                                    val catTextColor = if (catColor.luminance() > 0.62f) Color(0xFF1F1E1C) else Color.White
+                                    Spacer(GlanceModifier.width(6.dp))
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(ColorProvider(catColor.copy(alpha = if (darkMode) 0.85f else 0.90f)))
+                                            .cornerRadius(8.dp)
+                                            .clickable(actionStartActivity(openAppIntent))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = taskCat.name,
+                                            maxLines = 1,
+                                            style = TextStyle(
+                                                color = ColorProvider(catTextColor),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
+                                    }
+                                }
                                 if (overdueLabel != null) {
                                     Text(
                                         text = overdueLabel,

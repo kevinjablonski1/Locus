@@ -70,6 +70,9 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastEvent = MutableStateFlow<ToastEvent?>(null)
     val toastEvent: StateFlow<ToastEvent?> = _toastEvent.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
     private var lastToggledTaskSnapshot: TaskEntity? = null
     private var lastTrashedIdeaSnapshot: IdeaEntity? = null
     private var lastTrashedCommonplaceSnapshot: CommonplaceEntryEntity? = null
@@ -87,6 +90,35 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching { refreshAllLocusWidgets(appContext) }
         }
+    }
+
+    fun syncNow() = viewModelScope.launch {
+        if (_isSyncing.value) return@launch
+        _isSyncing.value = true
+        val startMs = System.currentTimeMillis()
+        val folderBackedUp = withContext(Dispatchers.IO) {
+            runCatching {
+                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+            }
+            val uriStr = userPrefs.value.backupFolderUri
+            if (!uriStr.isNullOrBlank()) {
+                val ok = runCatching {
+                    BackupManager.writeBackupToFolder(appContext, Uri.parse(uriStr), db)
+                }.getOrDefault(false)
+                if (ok) prefs.setLastBackupEpochMs(System.currentTimeMillis())
+                ok
+            } else {
+                false
+            }
+        }
+        runCatching { refreshAllLocusWidgets(appContext) }
+        val elapsed = System.currentTimeMillis() - startMs
+        if (elapsed < 500L) kotlinx.coroutines.delay(500L - elapsed)
+        _isSyncing.value = false
+        showToast(
+            if (folderBackedUp) "Synced · Local DB, widgets & backup updated"
+            else "Synced · All changes saved locally"
+        )
     }
 
     // ---- Preferences ----
