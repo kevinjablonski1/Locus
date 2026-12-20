@@ -29,10 +29,10 @@ def replace_once(rel_path: str, old: str, new: str) -> None:
     if not p.exists():
         sys.exit(f"ERROR: Missing expected file: {rel_path}")
     text = p.read_text(encoding="utf-8")
+    if new in text:
+        print(f"  · already patched in {rel_path}")
+        return
     if old not in text:
-        if new in text:
-            print(f"  · already patched in {rel_path}")
-            return
         sys.exit(f"ERROR: Could not find expected block in {rel_path}:\n{old[:180]}...")
     p.write_text(text.replace(old, new, 1), encoding="utf-8")
 
@@ -1583,7 +1583,19 @@ data class CategoryEntity(
     )
     print("  ✓ LocusDatabase.kt (v5 migration + weeklyTargetHours)")
 
-    # 4. Update BackupManager.kt (persist weeklyTargetHours on categories)
+    # 4. Update BackupManager.kt (persist weeklyTargetHours on categories & clean up any duplicate line)
+    bm_path = ROOT / "app/src/main/java/com/locus/app/data/backup/BackupManager.kt"
+    bm_text = bm_path.read_text(encoding="utf-8")
+    bm_text = bm_text.replace(
+        '                put("weeklyTargetHours", c.weeklyTargetHours)\n                put("weeklyTargetHours", c.weeklyTargetHours)',
+        '                put("weeklyTargetHours", c.weeklyTargetHours)'
+    )
+    bm_text = bm_text.replace(
+        '                        weeklyTargetHours = obj.optInt("weeklyTargetHours", 0),\n                        weeklyTargetHours = obj.optInt("weeklyTargetHours", 0)',
+        '                        weeklyTargetHours = obj.optInt("weeklyTargetHours", 0)'
+    )
+    bm_path.write_text(bm_text, encoding="utf-8")
+
     replace_once(
         "app/src/main/java/com/locus/app/data/backup/BackupManager.kt",
         """                put("colorHex", c.colorHex)

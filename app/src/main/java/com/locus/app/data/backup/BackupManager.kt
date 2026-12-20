@@ -44,7 +44,6 @@ object BackupManager {
                 put("shoppingMode", c.shoppingMode)
                 put("sortOrder", c.sortOrder)
                 put("weeklyTargetHours", c.weeklyTargetHours)
-                put("weeklyTargetHours", c.weeklyTargetHours)
             })
         }
         root.put("categories", catArr)
@@ -213,7 +212,6 @@ object BackupManager {
                         colorHex = obj.optString("colorHex", "#5A7D6C"),
                         shoppingMode = obj.optBoolean("shoppingMode", false),
                         sortOrder = obj.optInt("sortOrder", i),
-                        weeklyTargetHours = obj.optInt("weeklyTargetHours", 0),
                         weeklyTargetHours = obj.optInt("weeklyTargetHours", 0)
                     )
                 )
