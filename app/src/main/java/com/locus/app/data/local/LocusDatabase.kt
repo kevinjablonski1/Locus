@@ -158,6 +158,66 @@ data class CommonplaceEntryWithTags(
     val tags: List<CategoryEntity>
 )
 
+@Entity(
+    tableName = "weekly_blocks",
+    primaryKeys = ["weekStartEpochDay", "dayOfWeek", "hour"],
+    foreignKeys = [
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("categoryId"), Index("weekStartEpochDay")]
+)
+data class WeeklyBlockEntity(
+    val weekStartEpochDay: Long,
+    val dayOfWeek: Int,
+    val hour: Int,
+    val categoryId: Long,
+    val note: String = ""
+)
+
+@Entity(tableName = "planned_weeks")
+data class PlannedWeekEntity(
+    @PrimaryKey val weekStartEpochDay: Long,
+    val confirmedAt: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface WeeklyBlockDao {
+    @Query("SELECT * FROM weekly_blocks ORDER BY weekStartEpochDay ASC, dayOfWeek ASC, hour ASC")
+    fun observeAllBlocks(): Flow<List<WeeklyBlockEntity>>
+
+    @Query("SELECT * FROM weekly_blocks ORDER BY weekStartEpochDay ASC, dayOfWeek ASC, hour ASC")
+    suspend fun getAllBlocksSnapshot(): List<WeeklyBlockEntity>
+
+    @Query("SELECT * FROM weekly_blocks WHERE weekStartEpochDay = :weekStartEpochDay")
+    suspend fun getBlocksForWeek(weekStartEpochDay: Long): List<WeeklyBlockEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBlock(block: WeeklyBlockEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBlocks(blocks: List<WeeklyBlockEntity>)
+
+    @Query("DELETE FROM weekly_blocks WHERE weekStartEpochDay = :weekStartEpochDay AND dayOfWeek = :dayOfWeek AND hour = :hour")
+    suspend fun deleteBlock(weekStartEpochDay: Long, dayOfWeek: Int, hour: Int)
+
+    @Query("DELETE FROM weekly_blocks WHERE weekStartEpochDay = :weekStartEpochDay")
+    suspend fun clearWeek(weekStartEpochDay: Long)
+
+    @Query("SELECT * FROM planned_weeks")
+    fun observePlannedWeeks(): Flow<List<PlannedWeekEntity>>
+
+    @Query("SELECT * FROM planned_weeks")
+    suspend fun getPlannedWeeksSnapshot(): List<PlannedWeekEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun markWeekPlanned(planned: PlannedWeekEntity)
+}
+
 @Dao
 interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY module ASC, sortOrder ASC, id ASC")
@@ -285,9 +345,11 @@ interface CommonplaceDao {
         TaskEntity::class,
         IdeaEntity::class,
         CommonplaceEntryEntity::class,
-        CommonplaceEntryTagCrossRef::class
+        CommonplaceEntryTagCrossRef::class,
+        WeeklyBlockEntity::class,
+        PlannedWeekEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(LocusTypeConverters::class)
@@ -296,6 +358,7 @@ abstract class LocusDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao
     abstract fun ideaDao(): IdeaDao
     abstract fun commonplaceDao(): CommonplaceDao
+    abstract fun weeklyBlockDao(): WeeklyBlockDao
 
     companion object {
         @Volatile
@@ -314,6 +377,28 @@ abstract class LocusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS weekly_blocks (" +
+                        "weekStartEpochDay INTEGER NOT NULL, " +
+                        "dayOfWeek INTEGER NOT NULL, " +
+                        "hour INTEGER NOT NULL, " +
+                        "categoryId INTEGER NOT NULL, " +
+                        "note TEXT NOT NULL, " +
+                        "PRIMARY KEY(weekStartEpochDay, dayOfWeek, hour), " +
+                        "FOREIGN KEY(categoryId) REFERENCES categories(id) ON DELETE CASCADE)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_weekly_blocks_categoryId ON weekly_blocks(categoryId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_weekly_blocks_weekStartEpochDay ON weekly_blocks(weekStartEpochDay)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS planned_weeks (" +
+                        "weekStartEpochDay INTEGER NOT NULL PRIMARY KEY, " +
+                        "confirmedAt INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): LocusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -321,7 +406,7 @@ abstract class LocusDatabase : RoomDatabase() {
                     LocusDatabase::class.java,
                     "locus.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(SeedCallback(context.applicationContext))
                     .build()
                     .also { INSTANCE = it }

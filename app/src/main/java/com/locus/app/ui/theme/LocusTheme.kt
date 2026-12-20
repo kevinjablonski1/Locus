@@ -20,6 +20,7 @@ data class LocusColors(
     val textSecondary: Color,
     val textMuted: Color,
     val accentTasks: Color,
+    val accentWeek: Color,
     val accentIdeas: Color,
     val accentCommonplace: Color,
     val danger: Color,
@@ -41,6 +42,7 @@ val LightLocusColors = LocusColors(
     textSecondary = Color(0xFF6B6863),
     textMuted = Color(0xFF9A968E),
     accentTasks = Color(0xFF5A7D6C),
+    accentWeek = Color(0xFF4F6D8A),
     accentIdeas = Color(0xFFC88A36),
     accentCommonplace = Color(0xFFB55D4C),
     danger = Color(0xFFB84A39),
@@ -56,6 +58,7 @@ val DarkLocusColors = LocusColors(
     textSecondary = Color(0xFF9C9890),
     textMuted = Color(0xFF6E6A63),
     accentTasks = Color(0xFF6EA37D),
+    accentWeek = Color(0xFF7B9EC2),
     accentIdeas = Color(0xFFD9A04C),
     accentCommonplace = Color(0xFFCF7B68),
     danger = Color(0xFFE07060),
@@ -63,13 +66,21 @@ val DarkLocusColors = LocusColors(
 )
 
 val CuratedPalette = listOf(
-    "Sage" to "#4A7C59",
-    "Slate" to "#5A738E",
-    "Ochre" to "#B87D2B",
-    "Terracotta" to "#A85542",
-    "Plum" to "#7C5873",
-    "Olive" to "#6E7F4F",
-    "Clay" to "#9E7462",
+    "Forest" to "#2E5E4E",
+    "Sage" to "#5A8F69",
+    "Olive" to "#7A8B3B",
+    "Moss" to "#3D6B35",
+    "Deep Teal" to "#2E7D82",
+    "Slate" to "#527196",
+    "Cobalt" to "#3B62A8",
+    "Steel" to "#6D8A9E",
+    "Plum" to "#7A5278",
+    "Berry" to "#9E4768",
+    "Crimson" to "#B84343",
+    "Terracotta" to "#C46345",
+    "Burnt Orange" to "#CC7A29",
+    "Ochre" to "#C99A2E",
+    "Warm Clay" to "#9C7158",
     "Charcoal" to "#575550"
 )
 

@@ -45,10 +45,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+
+private enum class NavTab { TASKS, WEEK, IDEAS, COMMONPLACE }
 
 data class WidgetLaunchAction(
     val type: String,
@@ -103,13 +107,15 @@ fun LocusApp(
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val ideas by viewModel.ideas.collectAsStateWithLifecycle()
     val commonplace by viewModel.commonplace.collectAsStateWithLifecycle()
+    val weeklyBlocks by viewModel.weeklyBlocks.collectAsStateWithLifecycle()
+    val plannedWeeks by viewModel.plannedWeeks.collectAsStateWithLifecycle()
     val playingIdeaId by viewModel.playingIdeaId.collectAsStateWithLifecycle()
     val whisperReady by viewModel.whisperReady.collectAsStateWithLifecycle()
     val whisperProgress by viewModel.whisperProgress.collectAsStateWithLifecycle()
     val whisperStatus by viewModel.whisperStatus.collectAsStateWithLifecycle()
     val toastEvent by viewModel.toastEvent.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(AppModule.TASKS) }
+    var currentTab by remember { mutableStateOf(NavTab.TASKS) }
     var selectedTaskCat by remember { mutableStateOf<Long?>(null) }
     var selectedIdeaCat by remember { mutableStateOf<Long?>(null) }
     var selectedCpCat by remember { mutableStateOf<Long?>(null) }
@@ -203,20 +209,20 @@ fun LocusApp(
         val action = widgetAction ?: return@LaunchedEffect
         when (action.type) {
             "VOICE" -> {
-                currentTab = AppModule.IDEAS
+                currentTab = NavTab.IDEAS
                 launchVoiceRecorder()
             }
             "TASKS" -> {
-                currentTab = AppModule.TASKS
+                currentTab = NavTab.TASKS
                 selectedTaskCat = if (action.categoryId > 0L) action.categoryId else null
             }
             "NEW_TASK" -> {
-                currentTab = AppModule.TASKS
+                currentTab = NavTab.TASKS
                 selectedTaskCat = if (action.categoryId > 0L) action.categoryId else null
                 showNewTaskSheet = true
             }
             "COMMONPLACE" -> {
-                currentTab = AppModule.COMMONPLACE
+                currentTab = NavTab.COMMONPLACE
                 if (action.commonplaceId > 0L) activeCpId = action.commonplaceId
             }
         }
@@ -225,21 +231,29 @@ fun LocusApp(
 
     LocusTheme(darkTheme = userPrefs.darkMode, fontScale = userPrefs.fontScale.multiplier) {
         val colors = LocalLocusColors.current
-        val activeAccent = colors.accentFor(currentTab)
+        val activeAccent = when (currentTab) {
+            NavTab.TASKS -> colors.accentTasks
+            NavTab.WEEK -> colors.accentWeek
+            NavTab.IDEAS -> colors.accentIdeas
+            NavTab.COMMONPLACE -> colors.accentCommonplace
+        }
+        val sundayNeedsPlan = remember(plannedWeeks) { isSundayPlanningNeeded(plannedWeeks) }
 
         val taskCats = remember(allCategories) { allCategories.filter { it.module == AppModule.TASKS } }
         val ideaCats = remember(allCategories) { allCategories.filter { it.module == AppModule.IDEAS } }
         val cpCats = remember(allCategories) { allCategories.filter { it.module == AppModule.COMMONPLACE } }
 
         val activeCats = when (currentTab) {
-            AppModule.TASKS -> taskCats
-            AppModule.IDEAS -> ideaCats
-            AppModule.COMMONPLACE -> cpCats
+            NavTab.TASKS -> taskCats
+            NavTab.WEEK -> emptyList()
+            NavTab.IDEAS -> ideaCats
+            NavTab.COMMONPLACE -> cpCats
         }
         val activeCatId = when (currentTab) {
-            AppModule.TASKS -> selectedTaskCat
-            AppModule.IDEAS -> selectedIdeaCat
-            AppModule.COMMONPLACE -> selectedCpCat
+            NavTab.TASKS -> selectedTaskCat
+            NavTab.WEEK -> null
+            NavTab.IDEAS -> selectedIdeaCat
+            NavTab.COMMONPLACE -> selectedCpCat
         }
         val activeCommonplace = remember(commonplace) { commonplace.filter { it.entry.deletedAt == null } }
         val trashedIdeas = remember(ideas) { ideas.filter { it.deletedAt != null } }
@@ -281,9 +295,10 @@ fun LocusApp(
                                 }
                                 Text(
                                     text = when (currentTab) {
-                                        AppModule.TASKS -> "Tasks"
-                                        AppModule.IDEAS -> "Ideas"
-                                        AppModule.COMMONPLACE -> "Commonplace"
+                                        NavTab.TASKS -> "Tasks"
+                                        NavTab.WEEK -> "Week"
+                                        NavTab.IDEAS -> "Ideas"
+                                        NavTab.COMMONPLACE -> "Commonplace"
                                     },
                                     fontSize = 25.sp,
                                     fontWeight = FontWeight.Bold,
@@ -291,7 +306,7 @@ fun LocusApp(
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (currentTab == AppModule.COMMONPLACE && activeCommonplace.isNotEmpty()) {
+                                if (currentTab == NavTab.COMMONPLACE && activeCommonplace.isNotEmpty()) {
                                     IconButton(onClick = { activeCpId = activeCommonplace.random().entry.id }) {
                                         Icon(Icons.Rounded.Shuffle, contentDescription = "Random Passage", tint = colors.textSecondary)
                                     }
@@ -305,48 +320,80 @@ fun LocusApp(
                             }
                         }
 
-                        // Multi-row wrapped Category Filter Pills
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            CategoryFilterChip(
-                                label = "All",
-                                colorHex = null,
-                                selected = activeCatId == null,
-                                accent = activeAccent,
-                                onClick = {
-                                    when (currentTab) {
-                                        AppModule.TASKS -> selectedTaskCat = null
-                                        AppModule.IDEAS -> selectedIdeaCat = null
-                                        AppModule.COMMONPLACE -> selectedCpCat = null
-                                    }
+                        // Sunday In-App Reminder Banner (when on other tabs)
+                        if (sundayNeedsPlan && currentTab != NavTab.WEEK) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.accentWeek.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, colors.accentWeek.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                                    .clickable { currentTab = NavTab.WEEK }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Sunday Planning · Set your Mon–Sat schedule",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.accentWeek
+                                    )
+                                    Text("Open →", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.accentWeek)
                                 }
-                            )
-                            activeCats.forEach { cat ->
+                            }
+                        }
+
+                        // Multi-row wrapped Category Filter Pills (hidden on Week tab)
+                        if (currentTab != NavTab.WEEK) {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
                                 CategoryFilterChip(
-                                    label = cat.name,
-                                    colorHex = cat.colorHex,
-                                    selected = activeCatId == cat.id,
+                                    label = "All",
+                                    colorHex = null,
+                                    selected = activeCatId == null,
                                     accent = activeAccent,
                                     onClick = {
                                         when (currentTab) {
-                                            AppModule.TASKS -> selectedTaskCat = cat.id
-                                            AppModule.IDEAS -> selectedIdeaCat = cat.id
-                                            AppModule.COMMONPLACE -> selectedCpCat = cat.id
+                                            NavTab.TASKS -> selectedTaskCat = null
+                                            NavTab.IDEAS -> selectedIdeaCat = null
+                                            NavTab.COMMONPLACE -> selectedCpCat = null
+                                            NavTab.WEEK -> Unit
                                         }
                                     }
                                 )
+                                activeCats.forEach { cat ->
+                                    CategoryFilterChip(
+                                        label = cat.name,
+                                        colorHex = cat.colorHex,
+                                        selected = activeCatId == cat.id,
+                                        accent = activeAccent,
+                                        onClick = {
+                                            when (currentTab) {
+                                                NavTab.TASKS -> selectedTaskCat = cat.id
+                                                NavTab.IDEAS -> selectedIdeaCat = cat.id
+                                                NavTab.COMMONPLACE -> selectedCpCat = cat.id
+                                                NavTab.WEEK -> Unit
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 },
                 floatingActionButton = {
                     when (currentTab) {
-                        AppModule.TASKS -> {
+                        NavTab.WEEK -> Unit
+                        NavTab.TASKS -> {
                             FloatingActionButton(
                                 onClick = { showNewTaskSheet = true },
                                 containerColor = colors.accentTasks,
@@ -356,7 +403,7 @@ fun LocusApp(
                                 Icon(Icons.Rounded.Add, contentDescription = "New Task")
                             }
                         }
-                        AppModule.IDEAS -> {
+                        NavTab.IDEAS -> {
                             Column(
                                 horizontalAlignment = Alignment.End,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -382,7 +429,7 @@ fun LocusApp(
                                 }
                             }
                         }
-                        AppModule.COMMONPLACE -> {
+                        NavTab.COMMONPLACE -> {
                             Column(
                                 horizontalAlignment = Alignment.End,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -468,25 +515,44 @@ fun LocusApp(
                 bottomBar = {
                     NavigationBar(containerColor = colors.bgSurface, tonalElevation = 0.dp) {
                         val tabs = listOf(
-                            Triple(AppModule.TASKS, "Tasks", Icons.Rounded.CheckCircleOutline),
-                            Triple(AppModule.IDEAS, "Ideas", Icons.Rounded.Lightbulb),
-                            Triple(AppModule.COMMONPLACE, "Commonplace", Icons.Rounded.MenuBook)
+                            Triple(NavTab.TASKS, "Tasks", Icons.Rounded.CheckCircleOutline),
+                            Triple(NavTab.WEEK, "Week", Icons.Rounded.DateRange),
+                            Triple(NavTab.IDEAS, "Ideas", Icons.Rounded.Lightbulb),
+                            Triple(NavTab.COMMONPLACE, "Common.", Icons.Rounded.MenuBook)
                         )
-                        tabs.forEach { (mod, label, icon) ->
-                            val selected = currentTab == mod
-                            val modAccent = colors.accentFor(mod)
+                        tabs.forEach { (tab, label, icon) ->
+                            val selected = currentTab == tab
+                            val tabAccent = when (tab) {
+                                NavTab.TASKS -> colors.accentTasks
+                                NavTab.WEEK -> colors.accentWeek
+                                NavTab.IDEAS -> colors.accentIdeas
+                                NavTab.COMMONPLACE -> colors.accentCommonplace
+                            }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
-                                    currentTab = mod
+                                    currentTab = tab
                                     cpFabMenuOpen = false
                                 },
-                                icon = { Icon(icon, contentDescription = label) },
-                                label = { Text(label, fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) },
+                                icon = {
+                                    Box {
+                                        Icon(icon, contentDescription = label)
+                                        if (tab == NavTab.WEEK && sundayNeedsPlan) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .align(Alignment.TopEnd)
+                                                    .clip(CircleShape)
+                                                    .background(colors.danger)
+                                            )
+                                        }
+                                    }
+                                },
+                                label = { Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = modAccent,
-                                    selectedTextColor = modAccent,
-                                    indicatorColor = modAccent.copy(alpha = 0.14f),
+                                    selectedIconColor = tabAccent,
+                                    selectedTextColor = tabAccent,
+                                    indicatorColor = tabAccent.copy(alpha = 0.14f),
                                     unselectedIconColor = colors.textSecondary,
                                     unselectedTextColor = colors.textSecondary
                                 )
@@ -496,17 +562,39 @@ fun LocusApp(
                 }
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    val currentFocusBlock = remember(weeklyBlocks) {
+                        val today = LocalDate.now()
+                        val hour = LocalTime.now().hour
+                        if (today.dayOfWeek != DayOfWeek.SUNDAY && hour in 8..16) {
+                            val mon = today.with(DayOfWeek.MONDAY).toEpochDay()
+                            val dayIdx = today.dayOfWeek.value
+                            weeklyBlocks.find { it.weekStartEpochDay == mon && it.dayOfWeek == dayIdx && it.hour == hour }
+                        } else null
+                    }
                     when (currentTab) {
-                        AppModule.TASKS -> TasksFeed(
+                        NavTab.TASKS -> TasksFeed(
                             tasks = tasks,
                             categories = taskCats,
                             selectedCatId = selectedTaskCat,
+                            currentFocusBlock = currentFocusBlock,
+                            onSelectCategory = { selectedTaskCat = it },
                             onToggleTask = viewModel::toggleTask,
                             onEditTask = { editingTask = it },
                             onUncheckCompleted = { viewModel.uncheckCompleted(selectedTaskCat) },
                             onClearCompleted = { viewModel.clearCompleted(selectedTaskCat) }
                         )
-                        AppModule.IDEAS -> IdeasFeed(
+                        NavTab.WEEK -> WeekTabContent(
+                            taskCategories = taskCats,
+                            weeklyBlocks = weeklyBlocks,
+                            plannedWeeks = plannedWeeks,
+                            onSetBlock = viewModel::setWeeklyBlock,
+                            onClearBlock = viewModel::clearWeeklyBlock,
+                            onUpdateBlockNote = viewModel::updateWeeklyBlockNote,
+                            onCopyPreviousWeek = viewModel::copyPreviousWeek,
+                            onClearWeek = viewModel::clearWeekBlocks,
+                            onConfirmWeek = viewModel::confirmWeekPlanned
+                        )
+                        NavTab.IDEAS -> IdeasFeed(
                             ideas = ideas,
                             categories = ideaCats,
                             selectedCatId = selectedIdeaCat,
@@ -517,7 +605,7 @@ fun LocusApp(
                             onTogglePlay = viewModel::togglePlayIdeaAudio,
                             onOpenIdea = { activeIdeaId = it.id }
                         )
-                        AppModule.COMMONPLACE -> CommonplaceFeed(
+                        NavTab.COMMONPLACE -> CommonplaceFeed(
                             entries = commonplace,
                             selectedCatId = selectedCpCat,
                             onOpenTrash = { showTrash = true },
@@ -611,13 +699,13 @@ fun LocusApp(
                     onDismiss = { pendingShareText = null },
                     onSaveToIdeas = { txt ->
                         pendingShareText = null
-                        currentTab = AppModule.IDEAS
+                        currentTab = NavTab.IDEAS
                         prefillIdeaText = txt
                         showNewIdeaSheet = true
                     },
                     onSaveToCommonplace = { txt ->
                         pendingShareText = null
-                        currentTab = AppModule.COMMONPLACE
+                        currentTab = NavTab.COMMONPLACE
                         prefillCpText = txt
                         prefillCpPoem = false
                         showNewCpSheet = true
@@ -699,17 +787,17 @@ fun LocusApp(
                     onClose = { showSearch = false },
                     onSelectTask = { t ->
                         showSearch = false
-                        currentTab = AppModule.TASKS
+                        currentTab = NavTab.TASKS
                         editingTask = t
                     },
                     onSelectIdea = { i ->
                         showSearch = false
-                        currentTab = AppModule.IDEAS
+                        currentTab = NavTab.IDEAS
                         activeIdeaId = i.id
                     },
                     onSelectCommonplace = { c ->
                         showSearch = false
-                        currentTab = AppModule.COMMONPLACE
+                        currentTab = NavTab.COMMONPLACE
                         activeCpId = c.entry.id
                     }
                 )
@@ -719,7 +807,11 @@ fun LocusApp(
                 SettingsScreen(
                     userPrefs = userPrefs,
                     allCategories = allCategories,
-                    initialModule = currentTab,
+                    initialModule = when (currentTab) {
+                        NavTab.IDEAS -> AppModule.IDEAS
+                        NavTab.COMMONPLACE -> AppModule.COMMONPLACE
+                        else -> AppModule.TASKS
+                    },
                     trashedCount = totalTrashedCount,
                     whisperReady = whisperReady,
                     whisperProgress = whisperProgress,
@@ -804,6 +896,8 @@ private fun TasksFeed(
     tasks: List<TaskEntity>,
     categories: List<CategoryEntity>,
     selectedCatId: Long?,
+    currentFocusBlock: WeeklyBlockEntity? = null,
+    onSelectCategory: (Long?) -> Unit = {},
     onToggleTask: (TaskEntity) -> Unit,
     onEditTask: (TaskEntity) -> Unit,
     onUncheckCompleted: () -> Unit,
@@ -836,6 +930,46 @@ private fun TasksFeed(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val focusCat = currentFocusBlock?.let { catMap[it.categoryId] }
+        if (focusCat != null && currentFocusBlock != null && !isShopping) {
+            item {
+                val focusColor = parseHexColor(focusCat.colorHex)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = focusColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, focusColor.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectCategory(if (selectedCatId == focusCat.id) null else focusCat.id) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(focusColor))
+                            Text(
+                                text = "Now: ${focusCat.name} · until ${formatHourRangeEnd(currentFocusBlock.hour)}",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                        }
+                        Text(
+                            text = if (selectedCatId == focusCat.id) "Show All" else "Filter",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = focusColor
+                        )
+                    }
+                }
+            }
+        }
+
         if (isShopping) {
             item {
                 Surface(
@@ -2457,6 +2591,7 @@ private fun GlobalSearchScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsScreen(
     userPrefs: UserPrefs,
@@ -2488,6 +2623,18 @@ private fun SettingsScreen(
     var newCatName by remember { mutableStateOf("") }
     var newCatColor by remember { mutableStateOf(CuratedPalette.first().second) }
     var newCatShopping by remember { mutableStateOf(false) }
+    var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
+
+    if (editingCategory != null) {
+        EditCategoryDialog(
+            category = editingCategory!!,
+            onDismiss = { editingCategory = null },
+            onSave = { updated ->
+                onUpdateCategory(updated)
+                editingCategory = null
+            }
+        )
+    }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -2743,8 +2890,22 @@ private fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
-                                Text(cat.name, modifier = Modifier.weight(1f), fontSize = 14.sp, color = colors.textPrimary)
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { editingCategory = cat },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(parseHexColor(cat.colorHex)))
+                                    Text(cat.name, fontSize = 14.sp, color = colors.textPrimary)
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit Category",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                                 if (selectedMod == AppModule.TASKS) {
                                     Text(
                                         text = if (cat.shoppingMode) "Shopping" else "Standard",
@@ -2796,7 +2957,10 @@ private fun SettingsScreen(
                             shape = RoundedCornerShape(12.dp)
                         )
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             CuratedPalette.forEach { (_, hex) ->
                                 val picked = newCatColor == hex
                                 Box(

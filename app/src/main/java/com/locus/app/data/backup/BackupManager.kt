@@ -26,6 +26,8 @@ object BackupManager {
         val tasks = db.taskDao().getAllSnapshot()
         val ideas = db.ideaDao().getAllSnapshot()
         val commonplace = db.commonplaceDao().getAllWithTagsSnapshot()
+        val weeklyBlocks = db.weeklyBlockDao().getAllBlocksSnapshot()
+        val plannedWeeks = db.weeklyBlockDao().getPlannedWeeksSnapshot()
 
         val root = JSONObject()
         root.put("app", "Locus")
@@ -91,6 +93,27 @@ object BackupManager {
             })
         }
         root.put("commonplace", cpArr)
+
+        val wbArr = JSONArray()
+        weeklyBlocks.forEach { b ->
+            wbArr.put(JSONObject().apply {
+                put("weekStartEpochDay", b.weekStartEpochDay)
+                put("dayOfWeek", b.dayOfWeek)
+                put("hour", b.hour)
+                put("categoryId", b.categoryId)
+                put("note", b.note)
+            })
+        }
+        root.put("weeklyBlocks", wbArr)
+
+        val pwArr = JSONArray()
+        plannedWeeks.forEach { pw ->
+            pwArr.put(JSONObject().apply {
+                put("weekStartEpochDay", pw.weekStartEpochDay)
+                put("confirmedAt", pw.confirmedAt)
+            })
+        }
+        root.put("plannedWeeks", pwArr)
 
         root.toString(2)
     }
@@ -258,6 +281,33 @@ object BackupManager {
                     mappedTags
                 )
                 restoredCount++
+            }
+
+            val wbArr = root.optJSONArray("weeklyBlocks") ?: JSONArray()
+            for (i in 0 until wbArr.length()) {
+                val obj = wbArr.getJSONObject(i)
+                val mappedCat = catIdMap[obj.getLong("categoryId")] ?: continue
+                db.weeklyBlockDao().upsertBlock(
+                    WeeklyBlockEntity(
+                        weekStartEpochDay = obj.getLong("weekStartEpochDay"),
+                        dayOfWeek = obj.getInt("dayOfWeek"),
+                        hour = obj.getInt("hour"),
+                        categoryId = mappedCat,
+                        note = obj.optString("note", "")
+                    )
+                )
+                restoredCount++
+            }
+
+            val pwArr = root.optJSONArray("plannedWeeks") ?: JSONArray()
+            for (i in 0 until pwArr.length()) {
+                val obj = pwArr.getJSONObject(i)
+                db.weeklyBlockDao().markWeekPlanned(
+                    PlannedWeekEntity(
+                        weekStartEpochDay = obj.getLong("weekStartEpochDay"),
+                        confirmedAt = obj.optLong("confirmedAt", System.currentTimeMillis())
+                    )
+                )
             }
         }
         restoredCount

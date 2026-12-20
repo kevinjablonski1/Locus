@@ -48,6 +48,13 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     val commonplace: StateFlow<List<CommonplaceEntryWithTags>> = db.commonplaceDao().observeAllWithTags()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val weeklyBlocks: StateFlow<List<WeeklyBlockEntity>> = db.weeklyBlockDao().observeAllBlocks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val plannedWeeks: StateFlow<Set<Long>> = db.weeklyBlockDao().observePlannedWeeks()
+        .map { list -> list.map { it.weekStartEpochDay }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     private val _playingIdeaId = MutableStateFlow<Long?>(null)
     val playingIdeaId: StateFlow<Long?> = _playingIdeaId.asStateFlow()
 
@@ -118,6 +125,49 @@ class LocusViewModel(application: Application) : AndroidViewModel(application) {
     fun updateCategory(cat: CategoryEntity) = viewModelScope.launch {
         db.categoryDao().update(cat)
         refreshWidgets()
+    }
+
+    // ---- Weekly Time Blocks ----
+    fun setWeeklyBlock(weekStartEpochDay: Long, dayOfWeek: Int, hour: Int, categoryId: Long) = viewModelScope.launch {
+        db.weeklyBlockDao().upsertBlock(
+            WeeklyBlockEntity(
+                weekStartEpochDay = weekStartEpochDay,
+                dayOfWeek = dayOfWeek,
+                hour = hour,
+                categoryId = categoryId
+            )
+        )
+    }
+
+    fun clearWeeklyBlock(weekStartEpochDay: Long, dayOfWeek: Int, hour: Int) = viewModelScope.launch {
+        db.weeklyBlockDao().deleteBlock(weekStartEpochDay, dayOfWeek, hour)
+    }
+
+    fun updateWeeklyBlockNote(block: WeeklyBlockEntity, note: String) = viewModelScope.launch {
+        db.weeklyBlockDao().upsertBlock(block.copy(note = note.trim()))
+    }
+
+    fun copyPreviousWeek(targetWeekStartEpochDay: Long) = viewModelScope.launch {
+        val prevBlocks = db.weeklyBlockDao().getBlocksForWeek(targetWeekStartEpochDay - 7L)
+        if (prevBlocks.isEmpty()) {
+            showToast("No blocks in previous week to copy")
+            return@launch
+        }
+        db.weeklyBlockDao().clearWeek(targetWeekStartEpochDay)
+        db.weeklyBlockDao().upsertBlocks(
+            prevBlocks.map { it.copy(weekStartEpochDay = targetWeekStartEpochDay) }
+        )
+        showToast("Copied previous week's schedule")
+    }
+
+    fun clearWeekBlocks(weekStartEpochDay: Long) = viewModelScope.launch {
+        db.weeklyBlockDao().clearWeek(weekStartEpochDay)
+        showToast("Week cleared")
+    }
+
+    fun confirmWeekPlanned(weekStartEpochDay: Long) = viewModelScope.launch {
+        db.weeklyBlockDao().markWeekPlanned(PlannedWeekEntity(weekStartEpochDay = weekStartEpochDay))
+        showToast("Week schedule confirmed")
     }
 
     fun moveCategory(cat: CategoryEntity, delta: Int) = viewModelScope.launch {
