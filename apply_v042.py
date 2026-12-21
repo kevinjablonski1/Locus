@@ -14,6 +14,9 @@ Applies:
   4. Category Labels on Tasks Widget:
      - Displays a compact colored category pill on each task in the Home Screen Tasks widget
        (automatically omitted when viewing a Shopping List).
+  5. Persistent Editor & Recorder Sheets:
+     - Disables swipe-down / outside-tap dismissal on Commonplace, Capture Idea, New/Edit Task,
+       and Voice Recorder sheets, with explicit Cancel and Save buttons so input is never lost.
 """
 
 from pathlib import Path
@@ -36,17 +39,35 @@ def replace_once(rel_path: str, old: str, new: str) -> None:
 
 
 def main() -> None:
-    print("Applying Locus v0.4.2 updates...")
+    print("Applying Locus v0.4.4 updates...")
 
-    # 1. Bump version in app/build.gradle.kts
-    replace_once(
-        "app/build.gradle.kts",
-        """        versionCode = 14
+    # 1. Bump version in app/build.gradle.kts (handles upgrading from 0.4.1, 0.4.2, or 0.4.3)
+    gradle_text = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+    if 'versionName = "0.4.1"' in gradle_text:
+        replace_once(
+            "app/build.gradle.kts",
+            """        versionCode = 14
         versionName = "0.4.1\"""",
-        """        versionCode = 15
-        versionName = "0.4.2\""""
-    )
-    print("  ✓ app/build.gradle.kts (v0.4.2)")
+            """        versionCode = 17
+        versionName = "0.4.4\""""
+        )
+    elif 'versionName = "0.4.2"' in gradle_text:
+        replace_once(
+            "app/build.gradle.kts",
+            """        versionCode = 15
+        versionName = "0.4.2\"""",
+            """        versionCode = 17
+        versionName = "0.4.4\""""
+        )
+    else:
+        replace_once(
+            "app/build.gradle.kts",
+            """        versionCode = 16
+        versionName = "0.4.3\"""",
+            """        versionCode = 17
+        versionName = "0.4.4\""""
+        )
+    print("  ✓ app/build.gradle.kts (v0.4.4)")
 
     # 2. Update WeekScreen.kt: remove quick-add task input & list only tasks due this week in that category
     replace_once(
@@ -440,7 +461,347 @@ import java.time.temporal.TemporalAdjusters"""
                         )
                     }"""
     )
-    print("  ✓ LocusApp.kt (top-bar Sync button + This Week & This Month due date quick picks)")
+
+    # Lock TaskEditorSheet (New/Edit Task) with explicit Cancel & Save buttons
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = if (existing != null) "Edit Task" else if (isShopping) "Add Item" else "New Task",""",
+        """    ModalBottomSheet(
+        onDismissRequest = {},
+        containerColor = colors.bgSurface,
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = if (existing != null) "Edit Task" else if (isShopping) "Add Item" else "New Task","""
+    )
+
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                if (existing != null) {
+                    OutlinedButton(
+                        onClick = { onDelete(existing) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Delete")
+                    }
+                    if (existing.completed) {
+                        OutlinedButton(
+                            onClick = {
+                                onSave(existing.copy(completed = false), false)
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentTasks),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Restore")
+                        }
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            val entity = (existing ?: TaskEntity(title = title, categoryId = categoryId)).copy(
+                                title = title,
+                                categoryId = categoryId,
+                                dueDateEpochDay = if (isShopping) null else dueDate,
+                                recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                                recurrenceInterval = if (isShopping || recurrence == RecurrenceRule.NONE || recurrence == RecurrenceRule.WEEKDAYS) 1 else recurrenceInterval,
+                                notes = notes
+                            )
+                            onSave(entity, false)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (existing != null) "Save Changes" else "Save Task")
+                }
+            }""",
+        """            if (existing != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { onDelete(existing) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Delete")
+                    }
+                    if (existing.completed) {
+                        OutlinedButton(
+                            onClick = {
+                                onSave(existing.copy(completed = false), false)
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentTasks),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Restore")
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            val entity = (existing ?: TaskEntity(title = title, categoryId = categoryId)).copy(
+                                title = title,
+                                categoryId = categoryId,
+                                dueDateEpochDay = if (isShopping) null else dueDate,
+                                recurrence = if (isShopping) RecurrenceRule.NONE else recurrence,
+                                recurrenceInterval = if (isShopping || recurrence == RecurrenceRule.NONE || recurrence == RecurrenceRule.WEEKDAYS) 1 else recurrenceInterval,
+                                notes = notes
+                            )
+                            onSave(entity, false)
+                        }
+                    },
+                    enabled = title.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.5f)
+                ) {
+                    Text("Save")
+                }
+            }"""
+    )
+
+    # Lock VoiceRecorderSheet (already has Cancel & Save buttons at bottom)
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """    ModalBottomSheet(
+        onDismissRequest = {
+            recorder.cancel()
+            onDismiss()
+        },
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {""",
+        """    ModalBottomSheet(
+        onDismissRequest = {},
+        containerColor = colors.bgSurface,
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {"""
+    )
+
+    # Lock IdeaCaptureSheet (Capture Idea) with explicit Cancel & Save buttons
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Capture Idea", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)""",
+        """    ModalBottomSheet(
+        onDismissRequest = {},
+        containerColor = colors.bgSurface,
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Capture Idea", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)"""
+    )
+
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """            Button(
+                onClick = { if (text.isNotBlank()) onSave(text, catId) },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Save Idea")
+            }""",
+        """            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+                Button(
+                    onClick = { if (text.isNotBlank()) onSave(text, catId) },
+                    enabled = text.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.5f)
+                ) {
+                    Text("Save")
+                }
+            }"""
+    )
+
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSurface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                if (existing != null) "Edit Passage" else "Add Passage or Poem",""",
+        """    ModalBottomSheet(
+        onDismissRequest = {},
+        containerColor = colors.bgSurface,
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                if (existing != null) "Edit Passage" else "Add Passage or Poem","""
+    )
+
+    replace_once(
+        "app/src/main/java/com/locus/app/ui/LocusApp.kt",
+        """            Button(
+                onClick = {
+                    if (text.isNotBlank()) {
+                        val entity = (existing?.entry ?: CommonplaceEntryEntity(text = text)).copy(
+                            text = text,
+                            isPoem = isPoem,
+                            author = author,
+                            source = source,
+                            marginalia = marginalia
+                        )
+                        onSave(entity, selectedTagIds.toList())
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Save to Commonplace")
+            }""",
+        """            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+                Button(
+                    onClick = {
+                        if (text.isNotBlank()) {
+                            val entity = (existing?.entry ?: CommonplaceEntryEntity(text = text)).copy(
+                                text = text,
+                                isPoem = isPoem,
+                                author = author,
+                                source = source,
+                                marginalia = marginalia
+                            )
+                            onSave(entity, selectedTagIds.toList())
+                        }
+                    },
+                    enabled = text.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.5f)
+                ) {
+                    Text("Save")
+                }
+            }"""
+    )
+    print("  ✓ LocusApp.kt (Sync button, due date quick picks & persistent sheets)")
 
     # 5. Update LocusWidgets.kt: show small category pill for tasks in non-shopping mode
     replace_once(
@@ -575,7 +936,7 @@ import com.locus.app.ui.theme.parseHexColor"""
                     }"""
     )
     print("  ✓ LocusWidgets.kt (category pill label on Tasks widget)")
-    print("\nAll v0.4.2 updates applied cleanly!")
+    print("\nAll v0.4.4 updates applied cleanly!")
 
 
 if __name__ == "__main__":

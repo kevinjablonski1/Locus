@@ -1295,15 +1295,19 @@ private fun TaskEditorSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {},
         containerColor = colors.bgSurface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1505,12 +1509,13 @@ private fun TaskEditorSheet(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                if (existing != null) {
+            if (existing != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { onDelete(existing) },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text("Delete")
                     }
@@ -1520,11 +1525,22 @@ private fun TaskEditorSheet(
                                 onSave(existing.copy(completed = false), false)
                             },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentTasks),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Text("Restore")
                         }
                     }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
                 }
                 Button(
                     onClick = {
@@ -1540,11 +1556,12 @@ private fun TaskEditorSheet(
                             onSave(entity, false)
                         }
                     },
+                    enabled = title.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentTasks),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.5f)
                 ) {
-                    Text(if (existing != null) "Save Changes" else "Save Task")
+                    Text("Save")
                 }
             }
         }
@@ -1726,18 +1743,19 @@ private fun VoiceRecorderSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = {
-            recorder.cancel()
-            onDismiss()
-        },
+        onDismissRequest = {},
         containerColor = colors.bgSurface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(top = 20.dp, bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1852,15 +1870,20 @@ private fun IdeaCaptureSheet(
     var catId by remember { mutableStateOf(defaultCatId) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {},
         containerColor = colors.bgSurface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(top = 20.dp, bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Capture Idea", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
@@ -1886,13 +1909,26 @@ private fun IdeaCaptureSheet(
                     )
                 }
             }
-            Button(
-                onClick = { if (text.isNotBlank()) onSave(text, catId) },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
-                shape = RoundedCornerShape(12.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Save Idea")
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+                Button(
+                    onClick = { if (text.isNotBlank()) onSave(text, catId) },
+                    enabled = text.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentIdeas),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.5f)
+                ) {
+                    Text("Save")
+                }
             }
         }
     }
@@ -2283,15 +2319,19 @@ private fun CommonplaceEditorSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {},
         containerColor = colors.bgSurface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        dragHandle = null,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(top = 20.dp, bottom = 28.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -2363,24 +2403,37 @@ private fun CommonplaceEditorSheet(
                     )
                 }
             }
-            Button(
-                onClick = {
-                    if (text.isNotBlank()) {
-                        val entity = (existing?.entry ?: CommonplaceEntryEntity(text = text)).copy(
-                            text = text,
-                            isPoem = isPoem,
-                            author = author,
-                            source = source,
-                            marginalia = marginalia
-                        )
-                        onSave(entity, selectedTagIds.toList())
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
-                shape = RoundedCornerShape(12.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Save to Commonplace")
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+                Button(
+                    onClick = {
+                        if (text.isNotBlank()) {
+                            val entity = (existing?.entry ?: CommonplaceEntryEntity(text = text)).copy(
+                                text = text,
+                                isPoem = isPoem,
+                                author = author,
+                                source = source,
+                                marginalia = marginalia
+                            )
+                            onSave(entity, selectedTagIds.toList())
+                        }
+                    },
+                    enabled = text.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentCommonplace),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.5f)
+                ) {
+                    Text("Save")
+                }
             }
         }
     }
