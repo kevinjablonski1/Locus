@@ -3,7 +3,11 @@ name: Build Locus APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -37,11 +41,12 @@ jobs:
       - name: Build Signed Release APK
         run: |
           if [ -z "$LOCUS_KEYSTORE_BASE64" ] || [ -z "$LOCUS_KEYSTORE_PASSWORD" ] || [ -z "$LOCUS_KEY_ALIAS" ] || [ -z "$LOCUS_KEY_PASSWORD" ]; then
-            echo "Error: Release signing secrets are missing. Run bash scripts/setup_signing_secrets.sh once." >&2
+            echo "Error: Release signing secrets are missing in GitHub Actions Secrets." >&2
             exit 1
           fi
           echo "$LOCUS_KEYSTORE_BASE64" | base64 -d > app/locus-release.jks
           gradle assembleRelease
+          rm -f app/locus-release.jks
 
       - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
@@ -49,3 +54,16 @@ jobs:
           name: locus-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
+
+      - name: Prepare Named Release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "Locus-${GITHUB_REF_NAME}.apk"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Locus ${{ github.ref_name }}"
+          files: Locus-${{ github.ref_name }}.apk
+          generate_release_notes: true

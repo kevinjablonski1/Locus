@@ -13,8 +13,8 @@ android {
         applicationId = "com.locus.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.4.4"
+        versionCode = 100
+        versionName = "1.0.0"
     }
 
     signingConfigs {
