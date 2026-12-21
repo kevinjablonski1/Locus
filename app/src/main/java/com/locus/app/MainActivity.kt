@@ -1,18 +1,27 @@
 package com.locus.app
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.locus.app.ui.LocusApp
 import com.locus.app.ui.LocusViewModel
 import com.locus.app.ui.WidgetLaunchAction
 
+/**
+ * Main entry point for Locus.
+ * Handles incoming Share Sheet text, Home Screen widget / Quick Settings tile actions,
+ * and keeps Android system bar icon contrast synced with Locus's Light/Dark theme.
+ */
 class MainActivity : ComponentActivity() {
 
     companion object {
@@ -33,6 +42,24 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val vm: LocusViewModel = viewModel()
+            val userPrefs by vm.userPrefs.collectAsStateWithLifecycle()
+            val darkTheme = userPrefs.darkMode
+
+            // Keep status bar & navigation bar icons readable in both Light and Dark Mode,
+            // independent of the phone's system-wide dark theme setting.
+            DisposableEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+                onDispose {}
+            }
+
             LocusApp(
                 viewModel = vm,
                 sharedText = incomingSharedText,
