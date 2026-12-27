@@ -1,0 +1,2593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Locus</title>
+
+  <!-- iOS Home Screen Standalone App Configuration -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" id="ios-status-bar" />
+  <meta name="apple-mobile-web-app-title" content="Locus" />
+  <meta name="theme-color" content="#FAF9F6" id="meta-theme-color" />
+
+  <!-- Dynamic Apple Touch Icon & Web Manifest (populated on load via Canvas/Blob) -->
+  <link rel="apple-touch-icon" sizes="180x180" id="apple-touch-icon-link" href="" />
+  <link rel="icon" type="image/png" id="favicon-link" href="" />
+  <link rel="manifest" id="pwa-manifest-link" href="" />
+
+  <!-- Fonts: Inter (UI) & Lora (Commonplace Serif) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    /* =========================================================================
+       WARM MINIMALIST DESIGN TOKENS (LIGHT & SOFT OLED DARK)
+       ========================================================================= */
+    :root {
+      --bg-app: #FAF9F6;
+      --bg-surface: #FFFFFF;
+      --bg-surface-alt: #F3F1EC;
+      --border: #E5E1D8;
+      --text-primary: #1F1E1C;
+      --text-secondary: #6B6863;
+      --text-muted: #9A968E;
+      --accent-tasks: #5A7D6C;
+      --accent-week: #4F6D8A;
+      --accent-ideas: #C88A36;
+      --accent-commonplace: #B55D4C;
+      --danger: #B84A39;
+      --font-scale: 1;
+    }
+
+    html.dark {
+      --bg-app: #141413;
+      --bg-surface: #1E1D1B;
+      --bg-surface-alt: #272522;
+      --border: #2E2D2A;
+      --text-primary: #EAE7E1;
+      --text-secondary: #9C9890;
+      --text-muted: #6E6A63;
+      --accent-tasks: #6EA37D;
+      --accent-week: #7B9EC2;
+      --accent-ideas: #D9A04C;
+      --accent-commonplace: #CF7B68;
+      --danger: #E07060;
+    }
+
+    * {
+      -webkit-tap-highlight-color: transparent;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-app);
+      color: var(--text-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      overscroll-behavior-y: none;
+      min-height: 100dvh;
+    }
+
+    .font-serif-locus {
+      font-family: 'Lora', Georgia, serif;
+    }
+
+    .safe-top {
+      padding-top: max(12px, env(safe-area-inset-top));
+    }
+
+    .safe-bottom {
+      padding-bottom: max(10px, env(safe-area-inset-bottom));
+    }
+
+    /* Scaled text helpers */
+    .text-scaled-body {
+      font-size: calc(14.5px * var(--font-scale));
+      line-height: calc(21px * var(--font-scale));
+    }
+    .text-scaled-serif {
+      font-size: calc(16px * var(--font-scale));
+      line-height: calc(25px * var(--font-scale));
+    }
+    .text-scaled-reader {
+      font-size: calc(19.5px * var(--font-scale));
+      line-height: calc(31px * var(--font-scale));
+    }
+
+    /* Subtle scrollbar hiding on mobile */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    /* Smooth modal entrance */
+    @keyframes slideUp {
+      from { transform: translateY(24px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .animate-slide-up {
+      animation: slideUp 0.18s ease-out forwards;
+    }
+
+    /* Pulse animation for voice dictation */
+    @keyframes pulseMic {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.12); opacity: 0.75; }
+    }
+    .animate-mic {
+      animation: pulseMic 1.2s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-emerald-700/20">
+
+  <!-- Main App Shell -->
+  <div id="app" class="max-w-lg mx-auto min-h-[100dvh] flex flex-col relative"></div>
+
+  <!-- Modal / Sheet Root -->
+  <div id="modal-root"></div>
+
+  <!-- Toast / Undo Snackbar -->
+  <div id="toast-root" class="fixed left-1/2 -translate-x-1/2 z-50 w-[calc(100%-32px)] max-w-md pointer-events-none" style="bottom: calc(82px + env(safe-area-inset-bottom));"></div>
+
+  <!-- Hidden file input for JSON restore -->
+  <input type="file" id="restore-file-input" accept=".json,application/json" class="hidden" />
+
+  <script>
+    /* =========================================================================
+       1. ICON & PWA MANIFEST GENERATOR (NO STATIC BASE64 ASSETS NEEDED)
+       Renders the exact Locus icon (forest green gradient, golden bulb, tree,
+       star, and terracotta rows) onto a 180x180 canvas so iOS Safari uses it
+       when tapping Share -> Add to Home Screen.
+       ========================================================================= */
+    function generateLocusIconsAndManifest() {
+      try {
+        const size = 180;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const s = size / 108;
+
+        // Background gradient (matches Android ic_launcher_background.xml)
+        const grad = ctx.createLinearGradient(0, 0, size, size);
+        grad.addColorStop(0, '#486855');
+        grad.addColorStop(1, '#1D2D24');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+
+        ctx.save();
+        ctx.scale(s, s);
+
+        // Soft warm glow
+        ctx.beginPath();
+        ctx.arc(54, 51, 25, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(242, 210, 139, 0.16)';
+        ctx.fill();
+
+        // Top 4-point star
+        ctx.beginPath();
+        ctx.moveTo(54, 15);
+        ctx.lineTo(56.8, 22.2);
+        ctx.lineTo(64, 25);
+        ctx.lineTo(56.8, 27.8);
+        ctx.lineTo(54, 35);
+        ctx.lineTo(51.2, 27.8);
+        ctx.lineTo(44, 25);
+        ctx.lineTo(51.2, 22.2);
+        ctx.closePath();
+        ctx.fillStyle = '#F5D993';
+        ctx.fill();
+
+        // Lightbulb glass outline
+        ctx.beginPath();
+        ctx.moveTo(47, 32.5);
+        ctx.bezierCurveTo(38, 35.5, 34.5, 43.5, 35.5, 51.5);
+        ctx.bezierCurveTo(36.5, 58, 42, 61.5, 44.5, 67);
+        ctx.bezierCurveTo(45.2, 68.6, 45.6, 70.5, 46, 72);
+        ctx.lineTo(62, 72);
+        ctx.bezierCurveTo(62.4, 70.5, 62.8, 68.6, 63.5, 67);
+        ctx.bezierCurveTo(66, 61.5, 71.5, 58, 72.5, 51.5);
+        ctx.bezierCurveTo(73.5, 43.5, 70, 35.5, 61, 32.5);
+        ctx.fillStyle = 'rgba(245, 217, 147, 0.10)';
+        ctx.fill();
+        ctx.lineWidth = 2.8;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#F2D28B';
+        ctx.stroke();
+
+        // Screw base
+        ctx.beginPath();
+        ctx.moveTo(47, 75.2); ctx.lineTo(61, 75.2);
+        ctx.moveTo(49.5, 78.4); ctx.lineTo(58.5, 78.4);
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = '#E0B15E';
+        ctx.stroke();
+
+        // Tree canopy
+        ctx.fillStyle = '#EBC474';
+        [[54, 43, 8.5], [46, 46.5, 6.5], [62, 46.5, 6.5], [49, 51, 6.5], [59, 51, 6.5]].forEach(([x, y, r]) => {
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+
+        // Tree trunk
+        ctx.beginPath();
+        ctx.moveTo(50, 71);
+        ctx.quadraticCurveTo(52.5, 65, 52.7, 51);
+        ctx.lineTo(55.3, 51);
+        ctx.quadraticCurveTo(55.5, 65, 58, 71);
+        ctx.closePath();
+        ctx.fillStyle = '#344E3F';
+        ctx.fill();
+
+        // Terracotta farm rows
+        const rows = [
+          { d: [23, 78, 39, 73, 53, 81], color: '#C97B4B', w: 2.8 },
+          { d: [27, 83, 40, 79, 49, 85], color: '#A85E35', w: 2.6 },
+          { d: [39, 87, 62, 74, 85, 78], color: '#D98E5C', w: 3.0 },
+          { d: [47, 89.5, 66, 79.5, 82, 83], color: '#BF6E40', w: 2.8 },
+          { d: [56, 91, 69, 85, 78, 87.5], color: '#9E552F', w: 2.4 }
+        ];
+        rows.forEach(r => {
+          ctx.beginPath();
+          ctx.moveTo(r.d[0], r.d[1]);
+          ctx.quadraticCurveTo(r.d[2], r.d[3], r.d[4], r.d[5]);
+          ctx.strokeStyle = r.color;
+          ctx.lineWidth = r.w;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        });
+
+        ctx.restore();
+
+        const pngUrl = canvas.toDataURL('image/png');
+        document.getElementById('apple-touch-icon-link').href = pngUrl;
+        document.getElementById('favicon-link').href = pngUrl;
+
+        const manifest = {
+          name: 'Locus',
+          short_name: 'Locus',
+          start_url: '.',
+          display: 'standalone',
+          background_color: '#FAF9F6',
+          theme_color: '#FAF9F6',
+          icons: [{ src: pngUrl, sizes: '180x180', type: 'image/png' }]
+        };
+        const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+        document.getElementById('pwa-manifest-link').href = URL.createObjectURL(blob);
+      } catch (e) {
+        console.warn('Icon generation skipped:', e);
+      }
+    }
+
+    /* =========================================================================
+       2. CONSTANTS, CURATED PALETTE & DATE UTILITIES
+       ========================================================================= */
+    const STORAGE_KEY = 'locus_web_data_v1';
+
+    const CURATED_PALETTE = [
+      ['Forest', '#2E5E4E'], ['Sage', '#5A8F69'], ['Olive', '#7A8B3B'], ['Moss', '#3D6B35'],
+      ['Deep Teal', '#2E7D82'], ['Slate', '#527196'], ['Cobalt', '#3B62A8'], ['Steel', '#6D8A9E'],
+      ['Plum', '#7A5278'], ['Berry', '#9E4768'], ['Crimson', '#B84343'], ['Terracotta', '#C46345'],
+      ['Burnt Orange', '#CC7A29'], ['Ochre', '#C99A2E'], ['Warm Clay', '#9C7158'], ['Charcoal', '#575550']
+    ];
+
+    const FONT_SCALES = [
+      { key: 'SMALL', short: 'S', label: 'Small', mult: 0.88 },
+      { key: 'DEFAULT', short: 'M', label: 'Default', mult: 1.0 },
+      { key: 'LARGE', short: 'L', label: 'Large', mult: 1.15 },
+      { key: 'EXTRA_LARGE', short: 'XL', label: 'Extra Large', mult: 1.30 }
+    ];
+
+    const RECURRENCE_RULES = [
+      { key: 'NONE', label: 'None' },
+      { key: 'DAILY', label: 'Daily' },
+      { key: 'WEEKDAYS', label: 'Weekdays' },
+      { key: 'WEEKLY', label: 'Weekly' },
+      { key: 'MONTHLY', label: 'Monthly' },
+      { key: 'YEARLY', label: 'Yearly' }
+    ];
+
+    function localDateToEpochDay(d = new Date()) {
+      const utc = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+      return Math.floor(utc / 86400000);
+    }
+
+    function epochDayToDate(epochDay) {
+      const d = new Date(epochDay * 86400000);
+      return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    }
+
+    function epochDayToIso(epochDay) {
+      if (epochDay == null) return '';
+      const d = epochDayToDate(epochDay);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function isoToEpochDay(iso) {
+      if (!iso) return null;
+      const [y, m, d] = iso.split('-').map(Number);
+      if (!y || !m || !d) return null;
+      return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+    }
+
+    function getDayOfWeekMon1(d = new Date()) {
+      const js = d.getDay(); // 0=Sun..6=Sat
+      return js === 0 ? 7 : js;
+    }
+
+    function targetWeekMondayEpoch(todayDate = new Date()) {
+      const dow = getDayOfWeekMon1(todayDate);
+      const todayEpoch = localDateToEpochDay(todayDate);
+      return dow === 7 ? todayEpoch + 1 : todayEpoch - (dow - 1);
+    }
+
+    function upcomingSaturdayEpoch(todayDate = new Date()) {
+      const dow = getDayOfWeekMon1(todayDate); // Mon=1..Sat=6, Sun=7
+      const todayEpoch = localDateToEpochDay(todayDate);
+      if (dow === 6) return todayEpoch + 7;
+      if (dow === 7) return todayEpoch + 6;
+      return todayEpoch + (6 - dow);
+    }
+
+    function endOfMonthEpoch(todayDate = new Date()) {
+      const last = new Date(todayDate.getFullYear(), todayDate.getMonth() + 1, 0);
+      return localDateToEpochDay(last);
+    }
+
+    function formatShortDate(epochDay) {
+      const d = epochDayToDate(epochDay);
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    function formatDueDate(epochDay) {
+      if (epochDay == null) return null;
+      const today = localDateToEpochDay();
+      if (epochDay === today) return { label: 'Today', overdue: false };
+      if (epochDay === today + 1) return { label: 'Tomorrow', overdue: false };
+      if (epochDay === today - 1) return { label: 'Yesterday', overdue: true };
+      if (epochDay < today) return { label: formatShortDate(epochDay), overdue: true };
+      return { label: formatShortDate(epochDay), overdue: false };
+    }
+
+    function formatTimestamp(ms) {
+      const d = new Date(ms);
+      const today = localDateToEpochDay();
+      const dEpoch = localDateToEpochDay(d);
+      if (dEpoch === today) return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      if (dEpoch === today - 1) return 'Yesterday';
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    function formatHourShort(h) {
+      if (h === 12) return '12p';
+      return h > 12 ? `${h - 12}p` : `${h}a`;
+    }
+
+    function formatHourClock(h) {
+      if (h === 12) return '12:00 PM';
+      return h > 12 ? `${h - 12}:00 PM` : `${h}:00 AM`;
+    }
+
+    function formatRecurrence(rule, interval = 1) {
+      const n = Math.max(1, Number(interval) || 1);
+      switch (rule) {
+        case 'WEEKDAYS': return 'Weekdays (Mon–Fri)';
+        case 'DAILY': return n === 1 ? 'Daily' : `Every ${n} days`;
+        case 'WEEKLY': return n === 1 ? 'Weekly' : `Every ${n} weeks`;
+        case 'MONTHLY': return n === 1 ? 'Monthly' : `Every ${n} months`;
+        case 'YEARLY': return n === 1 ? 'Yearly' : `Every ${n} years`;
+        default: return 'None';
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    /* =========================================================================
+       3. STATE & LOCAL PERSISTENCE (100% COMPATIBLE WITH LOCUS ANDROID JSON)
+       ========================================================================= */
+    function defaultData() {
+      return {
+        nextId: 100,
+        prefs: {
+          darkMode: false,
+          fontScale: 'DEFAULT',
+          dismissedInstallBanner: false,
+          lastBackupEpochMs: null
+        },
+        categories: [
+          { id: 1, module: 'TASKS', name: 'Personal', colorHex: '#4A7C59', shoppingMode: false, sortOrder: 0, weeklyTargetHours: 0 },
+          { id: 2, module: 'TASKS', name: 'Work', colorHex: '#527196', shoppingMode: false, sortOrder: 1, weeklyTargetHours: 0 },
+          { id: 3, module: 'TASKS', name: 'Groceries', colorHex: '#6E7F4F', shoppingMode: true, sortOrder: 2, weeklyTargetHours: 0 },
+          { id: 4, module: 'IDEAS', name: 'Inbox', colorHex: '#575550', shoppingMode: false, sortOrder: 0, weeklyTargetHours: 0 },
+          { id: 5, module: 'IDEAS', name: 'Writing', colorHex: '#7A5278', shoppingMode: false, sortOrder: 1, weeklyTargetHours: 0 },
+          { id: 6, module: 'IDEAS', name: 'Projects', colorHex: '#C99A2E', shoppingMode: false, sortOrder: 2, weeklyTargetHours: 0 },
+          { id: 7, module: 'COMMONPLACE', name: 'Poems', colorHex: '#C46345', shoppingMode: false, sortOrder: 0, weeklyTargetHours: 0 },
+          { id: 8, module: 'COMMONPLACE', name: 'Books', colorHex: '#527196', shoppingMode: false, sortOrder: 1, weeklyTargetHours: 0 },
+          { id: 9, module: 'COMMONPLACE', name: 'Quotes', colorHex: '#CC7A29', shoppingMode: false, sortOrder: 2, weeklyTargetHours: 0 }
+        ],
+        tasks: [],
+        ideas: [],
+        commonplace: [],
+        weeklyBlocks: [],
+        plannedWeeks: []
+      };
+    }
+
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return defaultData();
+        const parsed = JSON.parse(raw);
+        return {
+          ...defaultData(),
+          ...parsed,
+          prefs: { ...defaultData().prefs, ...(parsed.prefs || {}) }
+        };
+      } catch {
+        return defaultData();
+      }
+    }
+
+    let db = loadData();
+
+    function saveData() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      } catch (e) {
+        showToast('Storage full — please export a backup');
+      }
+    }
+
+    function nextId() {
+      db.nextId = (db.nextId || 100) + 1;
+      return db.nextId;
+    }
+
+    // UI transient state
+    const ui = {
+      tab: 'TASKS', // TASKS | WEEK | IDEAS | COMMONPLACE
+      selectedTaskCat: null,
+      selectedIdeaCat: null,
+      selectedCpCat: null,
+      showArchivedIdeas: false,
+      completedExpanded: true,
+      weekMonday: targetWeekMondayEpoch(),
+      weekManualEdit: false,
+      selectedBrushCatId: null,
+      settingsModule: 'TASKS',
+      modal: null, // { type, payload }
+      toastTimer: null,
+      undoState: null,
+      isDictating: false,
+      recognition: null
+    };
+
+    function applyThemeAndScale() {
+      const dark = !!db.prefs.darkMode;
+      document.documentElement.classList.toggle('dark', dark);
+      const scaleObj = FONT_SCALES.find(f => f.key === db.prefs.fontScale) || FONT_SCALES[1];
+      document.documentElement.style.setProperty('--font-scale', scaleObj.mult);
+      document.getElementById('meta-theme-color').content = dark ? '#141413' : '#FAF9F6';
+      document.getElementById('ios-status-bar').content = dark ? 'black-translucent' : 'default';
+    }
+
+    function isStandaloneMode() {
+      return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+    }
+
+    function isIosSafari() {
+      const ua = navigator.userAgent || '';
+      return /iPhone|iPad|iPod/i.test(ua) && !isStandaloneMode();
+    }
+
+    /* =========================================================================
+       4. TOAST & UNDO NOTIFICATIONS (ZERO alert() / confirm())
+       ========================================================================= */
+    function showToast(message, undoFn = null) {
+      clearTimeout(ui.toastTimer);
+      ui.undoState = undoFn;
+      const root = document.getElementById('toast-root');
+      root.innerHTML = `
+        <div class="pointer-events-auto flex items-center justify-between gap-3 px-4 py-3 rounded-2xl shadow-lg border animate-slide-up"
+             style="background: var(--text-primary); color: var(--bg-app); border-color: var(--border);">
+          <span class="text-sm font-medium">${escapeHtml(message)}</span>
+          ${undoFn ? `<button onclick="triggerUndo()" class="text-sm font-bold px-2.5 py-1 rounded-lg bg-white/15 active:opacity-75">Undo</button>` : ''}
+        </div>
+      `;
+      ui.toastTimer = setTimeout(() => {
+        root.innerHTML = '';
+        ui.undoState = null;
+      }, 4200);
+    }
+
+    window.triggerUndo = function() {
+      if (ui.undoState) {
+        const fn = ui.undoState;
+        ui.undoState = null;
+        document.getElementById('toast-root').innerHTML = '';
+        fn();
+        saveData();
+        render();
+      }
+    };
+
+    /* =========================================================================
+       5. DATA MUTATIONS
+       ========================================================================= */
+    function getCategories(module) {
+      return db.categories
+        .filter(c => c.module === module)
+        .sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id));
+    }
+
+    function getCategoryById(id) {
+      return db.categories.find(c => c.id === id) || null;
+    }
+
+    function toggleTask(taskId) {
+      const idx = db.tasks.findIndex(t => t.id === taskId);
+      if (idx === -1) return;
+      const task = db.tasks[idx];
+      const snapshot = { ...task };
+
+      if (!task.completed && task.recurrence && task.recurrence !== 'NONE') {
+        const baseEpoch = task.dueDateEpochDay != null ? task.dueDateEpochDay : localDateToEpochDay();
+        const baseDate = epochDayToDate(baseEpoch);
+        const step = Math.max(1, Number(task.recurrenceInterval) || 1);
+        let nextDate = new Date(baseDate.getTime());
+        if (task.recurrence === 'DAILY') nextDate.setDate(nextDate.getDate() + step);
+        else if (task.recurrence === 'WEEKDAYS') {
+          nextDate.setDate(nextDate.getDate() + 1);
+          while (nextDate.getDay() === 0 || nextDate.getDay() === 6) nextDate.setDate(nextDate.getDate() + 1);
+        } else if (task.recurrence === 'WEEKLY') nextDate.setDate(nextDate.getDate() + step * 7);
+        else if (task.recurrence === 'MONTHLY') nextDate.setMonth(nextDate.getMonth() + step);
+        else if (task.recurrence === 'YEARLY') nextDate.setFullYear(nextDate.getFullYear() + step);
+
+        db.tasks[idx] = { ...task, dueDateEpochDay: localDateToEpochDay(nextDate), completed: false };
+        saveData();
+        render();
+        showToast('Recurring task advanced', () => {
+          const i = db.tasks.findIndex(t => t.id === snapshot.id);
+          if (i !== -1) db.tasks[i] = snapshot;
+        });
+      } else {
+        const checkingOff = !task.completed;
+        db.tasks[idx] = { ...task, completed: checkingOff };
+        saveData();
+        render();
+        if (checkingOff) {
+          showToast('Task completed', () => {
+            const i = db.tasks.findIndex(t => t.id === snapshot.id);
+            if (i !== -1) db.tasks[i] = snapshot;
+          });
+        } else {
+          showToast('Task restored');
+        }
+      }
+    }
+
+    function getCurrentFocusBlock() {
+      const now = new Date();
+      const dow = getDayOfWeekMon1(now);
+      const hour = now.getHours();
+      if (dow === 7 || hour < 8 || hour > 16) return null;
+      const mon = targetWeekMondayEpoch(now);
+      const blk = db.weeklyBlocks.find(b => b.weekStartEpochDay === mon && b.dayOfWeek === dow && b.hour === hour);
+      if (!blk) return null;
+      let endH = hour;
+      while (endH < 16 && db.weeklyBlocks.some(b => b.weekStartEpochDay === mon && b.dayOfWeek === dow && b.hour === endH + 1 && b.categoryId === blk.categoryId)) {
+        endH++;
+      }
+      return { ...blk, endHourInclusive: endH };
+    }
+
+    function isSundayPlanningNeeded() {
+      const now = new Date();
+      if (getDayOfWeekMon1(now) !== 7) return false;
+      const upcomingMon = localDateToEpochDay(now) + 1;
+      return !db.plannedWeeks.some(p => p.weekStartEpochDay === upcomingMon);
+    }
+
+    /* =========================================================================
+       6. JSON & MARKDOWN BACKUP / RESTORE (ANDROID LOCUS SCHEMA COMPATIBLE)
+       ========================================================================= */
+    function buildJsonBackup() {
+      return JSON.stringify({
+        app: 'Locus',
+        schemaVersion: 2,
+        exportedAt: new Date().toISOString(),
+        categories: db.categories.map(c => ({
+          id: c.id,
+          module: c.module,
+          name: c.name,
+          colorHex: c.colorHex,
+          shoppingMode: !!c.shoppingMode,
+          sortOrder: c.sortOrder || 0,
+          weeklyTargetHours: c.weeklyTargetHours || 0
+        })),
+        tasks: db.tasks.map(t => ({
+          title: t.title,
+          categoryId: t.categoryId ?? null,
+          dueDateEpochDay: t.dueDateEpochDay ?? null,
+          recurrence: t.recurrence || 'NONE',
+          recurrenceInterval: t.recurrenceInterval || 1,
+          completed: !!t.completed,
+          notes: t.notes || '',
+          createdAt: t.createdAt || Date.now()
+        })),
+        ideas: db.ideas.map(i => ({
+          text: i.text,
+          categoryId: i.categoryId ?? null,
+          audioFilePath: i.audioFilePath ?? null,
+          audioDurationSec: i.audioDurationSec ?? null,
+          transcriptionStatus: i.transcriptionStatus || 'NONE',
+          archived: !!i.archived,
+          createdAt: i.createdAt || Date.now(),
+          deletedAt: i.deletedAt ?? null
+        })),
+        commonplace: db.commonplace.map(c => ({
+          text: c.text,
+          isPoem: !!c.isPoem,
+          author: c.author || 'Unknown',
+          source: c.source || '',
+          marginalia: c.marginalia || '',
+          createdAt: c.createdAt || Date.now(),
+          deletedAt: c.deletedAt ?? null,
+          tagIds: Array.isArray(c.tagIds) ? c.tagIds : []
+        })),
+        weeklyBlocks: db.weeklyBlocks,
+        plannedWeeks: db.plannedWeeks
+      }, null, 2);
+    }
+
+    function buildMarkdownExport() {
+      const catMap = Object.fromEntries(db.categories.map(c => [c.id, c.name]));
+      const todayIso = epochDayToIso(localDateToEpochDay());
+      const lines = ['# Locus Export', `_Exported ${todayIso}_`, '', '## Tasks'];
+      db.tasks.forEach(t => {
+        const catName = catMap[t.categoryId] || 'General';
+        const box = t.completed ? 'x' : ' ';
+        const due = t.dueDateEpochDay != null ? ` · ${epochDayToIso(t.dueDateEpochDay)}` : '';
+        const rec = t.recurrence && t.recurrence !== 'NONE' ? ` · ${formatRecurrence(t.recurrence, t.recurrenceInterval)}` : '';
+        lines.push(`- [${box}] ${t.title} _(${catName}${due}${rec})_`);
+        if (t.notes) lines.push(`  - ${t.notes.replace(/\n/g, ' ')}`);
+      });
+      lines.push('', '## Ideas');
+      db.ideas.filter(i => !i.archived && !i.deletedAt).forEach(i => {
+        const catName = catMap[i.categoryId] || 'Inbox';
+        lines.push(`- **${catName}** (${formatTimestamp(i.createdAt)}): ${i.text.replace(/\n/g, ' ')}`);
+      });
+      lines.push('', '## Commonplace Book');
+      db.commonplace.filter(c => !c.deletedAt).forEach(c => {
+        c.text.split('\n').forEach(l => lines.push(`> ${l}`));
+        const src = c.source ? `, ${c.source}` : '';
+        lines.push(`> — *${c.author || 'Unknown'}${src}*`);
+        const tags = (c.tagIds || []).map(id => catMap[id]).filter(Boolean);
+        if (tags.length) lines.push(`\n_Themes:_ ${tags.join(', ')}`);
+        if (c.marginalia) lines.push(`\n_Why this mattered:_ ${c.marginalia}`);
+        lines.push('\n---\n');
+      });
+      return lines.join('\n');
+    }
+
+    function downloadFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function restoreFromJsonText(jsonText) {
+      const root = JSON.parse(jsonText);
+      const catIdMap = {};
+      let restored = 0;
+
+      (root.categories || []).forEach((c, idx) => {
+        const existing = db.categories.find(
+          x => x.module === c.module && x.name.toLowerCase() === String(c.name).toLowerCase()
+        );
+        if (existing) {
+          catIdMap[c.id] = existing.id;
+        } else {
+          const id = nextId();
+          db.categories.push({
+            id,
+            module: c.module || 'TASKS',
+            name: c.name || 'Category',
+            colorHex: c.colorHex || '#5A7D6C',
+            shoppingMode: !!c.shoppingMode,
+            sortOrder: c.sortOrder ?? idx,
+            weeklyTargetHours: c.weeklyTargetHours || 0
+          });
+          catIdMap[c.id] = id;
+        }
+      });
+
+      (root.tasks || []).forEach(t => {
+        db.tasks.push({
+          id: nextId(),
+          title: t.title || 'Task',
+          categoryId: t.categoryId != null ? (catIdMap[t.categoryId] ?? null) : null,
+          dueDateEpochDay: t.dueDateEpochDay ?? null,
+          recurrence: t.recurrence || 'NONE',
+          recurrenceInterval: t.recurrenceInterval || 1,
+          completed: !!t.completed,
+          notes: t.notes || '',
+          createdAt: t.createdAt || Date.now()
+        });
+        restored++;
+      });
+
+      (root.ideas || []).forEach(i => {
+        db.ideas.push({
+          id: nextId(),
+          text: i.text || '',
+          categoryId: i.categoryId != null ? (catIdMap[i.categoryId] ?? null) : null,
+          archived: !!i.archived,
+          createdAt: i.createdAt || Date.now(),
+          deletedAt: i.deletedAt ?? null
+        });
+        restored++;
+      });
+
+      (root.commonplace || []).forEach(c => {
+        db.commonplace.push({
+          id: nextId(),
+          text: c.text || '',
+          isPoem: !!c.isPoem,
+          author: c.author || 'Unknown',
+          source: c.source || '',
+          marginalia: c.marginalia || '',
+          createdAt: c.createdAt || Date.now(),
+          deletedAt: c.deletedAt ?? null,
+          tagIds: (c.tagIds || []).map(id => catIdMap[id]).filter(Boolean)
+        });
+        restored++;
+      });
+
+      (root.weeklyBlocks || []).forEach(b => {
+        const mappedCat = catIdMap[b.categoryId];
+        if (!mappedCat) return;
+        db.weeklyBlocks = db.weeklyBlocks.filter(
+          x => !(x.weekStartEpochDay === b.weekStartEpochDay && x.dayOfWeek === b.dayOfWeek && x.hour === b.hour)
+        );
+        db.weeklyBlocks.push({
+          weekStartEpochDay: b.weekStartEpochDay,
+          dayOfWeek: b.dayOfWeek,
+          hour: b.hour,
+          categoryId: mappedCat,
+          note: b.note || ''
+        });
+        restored++;
+      });
+
+      (root.plannedWeeks || []).forEach(pw => {
+        if (!db.plannedWeeks.some(x => x.weekStartEpochDay === pw.weekStartEpochDay)) {
+          db.plannedWeeks.push({
+            weekStartEpochDay: pw.weekStartEpochDay,
+            confirmedAt: pw.confirmedAt || Date.now()
+          });
+        }
+      });
+
+      saveData();
+      render();
+      showToast(`Restored ${restored} items`);
+    }
+
+    document.getElementById('restore-file-input').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          restoreFromJsonText(String(reader.result || ''));
+        } catch {
+          showToast('Could not read backup JSON file');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    /* =========================================================================
+       7. SVG ICONS (CRISP, LIGHTWEIGHT, ZERO EXTERNAL ICON DEPENDENCIES)
+       ========================================================================= */
+    const ICONS = {
+      tasks: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>`,
+      week: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5"/></svg>`,
+      ideas: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18v-5.25m0 0a6.01 6.01 0 001.5-.189m-1.5.189a6.01 6.01 0 01-1.5-.189m3.75 7.478a12.06 12.06 0 01-4.5 0m3.75 2.383a14.406 14.406 0 01-3 0M14.25 18v-.192c0-.983.658-1.823 1.508-2.316a7.5 7.5 0 10-7.517 0c.85.493 1.509 1.333 1.509 2.316V18"/></svg>`,
+      commonplace: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/></svg>`,
+      search: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 105.25 5.25a7.5 7.5 0 0011.4 11.4z"/></svg>`,
+      settings: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 011.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.56.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.893.149c-.425.07-.765.383-.93.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 01-1.449.12l-.738-.527c-.35-.25-.806-.272-1.203-.107-.397.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 01-.12-1.45l.527-.737c.25-.35.273-.806.108-1.204-.165-.397-.505-.71-.93-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.765-.383.93-.78.165-.398.143-.854-.107-1.204l-.527-.738a1.125 1.125 0 01.12-1.45l.773-.773a1.125 1.125 0 011.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>`,
+      shuffle: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>`,
+      plus: `<svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m-7-7h14"/></svg>`,
+      mic: `<svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>`,
+      edit: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487z"/></svg>`,
+      check: `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>`,
+      back: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>`,
+      trash: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>`,
+      share: `<svg class="w-4 h-4 inline-block -mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v11m0-11L8 8m4-4l4 4"/></svg>`
+    };
+
+    function accentVarForTab(tab) {
+      if (tab === 'WEEK') return 'var(--accent-week)';
+      if (tab === 'IDEAS') return 'var(--accent-ideas)';
+      if (tab === 'COMMONPLACE') return 'var(--accent-commonplace)';
+      return 'var(--accent-tasks)';
+    }
+
+    /* =========================================================================
+       8. MAIN RENDER ENGINE
+       ========================================================================= */
+    function render() {
+      applyThemeAndScale();
+      const app = document.getElementById('app');
+      const accent = accentVarForTab(ui.tab);
+      const sundayNeedsPlan = isSundayPlanningNeeded();
+
+      const tabTitle = {
+        TASKS: 'Tasks',
+        WEEK: 'Week',
+        IDEAS: 'Ideas',
+        COMMONPLACE: 'Commonplace'
+      }[ui.tab];
+
+      const activeCp = db.commonplace.filter(c => !c.deletedAt);
+
+      app.innerHTML = `
+        <!-- Top Header -->
+        <header class="safe-top sticky top-0 z-20 backdrop-blur-md" style="background: color-mix(in srgb, var(--bg-app) 92%, transparent);">
+          <div class="flex items-center justify-between px-5 pt-2 pb-1">
+            <div>
+              <div class="flex items-center gap-1.5">
+                <span class="w-1.5 h-1.5 rounded-full inline-block" style="background: ${accent};"></span>
+                <span class="font-serif-locus text-[11px] font-bold tracking-[2.2px] uppercase" style="color: var(--text-muted);">LOCUS</span>
+              </div>
+              <h1 class="text-[26px] font-bold leading-tight" style="color: var(--text-primary);">${tabTitle}</h1>
+            </div>
+            <div class="flex items-center gap-1">
+              ${ui.tab === 'COMMONPLACE' && activeCp.length > 0 ? `
+                <button onclick="openRandomPassage()" aria-label="Random Passage" class="p-2.5 rounded-full active:scale-95 transition" style="color: var(--text-secondary);">
+                  ${ICONS.shuffle}
+                </button>
+              ` : ''}
+              <button onclick="openModal('SEARCH')" aria-label="Search" class="p-2.5 rounded-full active:scale-95 transition" style="color: var(--text-secondary);">
+                ${ICONS.search}
+              </button>
+              <button onclick="openModal('SETTINGS')" aria-label="Settings" class="p-2.5 rounded-full active:scale-95 transition" style="color: var(--text-secondary);">
+                ${ICONS.settings}
+              </button>
+            </div>
+          </div>
+
+          ${isIosSafari() && !db.prefs.dismissedInstallBanner ? `
+            <div class="mx-5 mt-1 mb-1 px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2"
+                 style="background: var(--bg-surface); border-color: var(--border);">
+              <div class="text-xs leading-snug" style="color: var(--text-secondary);">
+                <strong style="color: var(--text-primary);">Add Locus to your iPhone:</strong>
+                Tap ${ICONS.share} below, then <strong>Add to Home Screen</strong>.
+              </div>
+              <button onclick="dismissInstallBanner()" class="text-xs font-semibold px-2 py-1 rounded-lg shrink-0" style="color: var(--text-muted);">✕</button>
+            </div>
+          ` : ''}
+
+          ${sundayNeedsPlan && ui.tab !== 'WEEK' ? `
+            <div onclick="switchTab('WEEK')" class="mx-5 my-1.5 px-3.5 py-2 rounded-xl border flex items-center justify-between cursor-pointer active:opacity-80"
+                 style="background: color-mix(in srgb, var(--accent-week) 14%, transparent); border-color: color-mix(in srgb, var(--accent-week) 40%, transparent);">
+              <span class="text-xs font-semibold" style="color: var(--accent-week);">Sunday Planning · Set your Mon–Sat schedule</span>
+              <span class="text-xs font-bold" style="color: var(--accent-week);">Open →</span>
+            </div>
+          ` : ''}
+
+          ${ui.tab !== 'WEEK' ? renderCategoryPills() : ''}
+        </header>
+
+        <!-- Scrollable Main Content -->
+        <main class="flex-1 px-5 pt-2 pb-28">
+          ${ui.tab === 'TASKS' ? renderTasksView() : ''}
+          ${ui.tab === 'WEEK' ? renderWeekView() : ''}
+          ${ui.tab === 'IDEAS' ? renderIdeasView() : ''}
+          ${ui.tab === 'COMMONPLACE' ? renderCommonplaceView() : ''}
+        </main>
+
+        <!-- Floating Action Button(s) -->
+        ${renderFab()}
+
+        <!-- Bottom Navigation Bar -->
+        <nav class="fixed bottom-0 left-0 right-0 z-30 border-t" style="background: var(--bg-surface); border-color: var(--border);">
+          <div class="max-w-lg mx-auto grid grid-cols-4 px-2 pt-1.5 safe-bottom">
+            ${[
+              ['TASKS', 'Tasks', ICONS.tasks, 'var(--accent-tasks)'],
+              ['WEEK', 'Week', ICONS.week, 'var(--accent-week)'],
+              ['IDEAS', 'Ideas', ICONS.ideas, 'var(--accent-ideas)'],
+              ['COMMONPLACE', 'Common.', ICONS.commonplace, 'var(--accent-commonplace)']
+            ].map(([id, label, icon, color]) => {
+              const sel = ui.tab === id;
+              return `
+                <button onclick="switchTab('${id}')" class="flex flex-col items-center justify-center py-1.5 gap-0.5 rounded-xl active:scale-95 transition relative">
+                  <div class="px-4 py-1 rounded-full relative transition" style="${sel ? `background: color-mix(in srgb, ${color} 15%, transparent); color: ${color};` : `color: var(--text-secondary);`}">
+                    ${icon}
+                    ${id === 'WEEK' && sundayNeedsPlan ? `<span class="w-2 h-2 rounded-full absolute top-0.5 right-2.5" style="background: var(--danger);"></span>` : ''}
+                  </div>
+                  <span class="text-[11px] ${sel ? 'font-semibold' : 'font-medium'}" style="color: ${sel ? color : 'var(--text-secondary)'};">${label}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </nav>
+      `;
+
+      renderModal();
+    }
+
+    function renderCategoryPills() {
+      const mod = ui.tab;
+      const cats = getCategories(mod);
+      const activeId = mod === 'TASKS' ? ui.selectedTaskCat : mod === 'IDEAS' ? ui.selectedIdeaCat : ui.selectedCpCat;
+      const accent = accentVarForTab(mod);
+
+      return `
+        <div class="flex flex-wrap gap-1.5 px-5 py-2">
+          <button onclick="selectCategory(null)"
+                  class="px-3 py-1.5 rounded-full text-xs border transition active:scale-95 ${activeId === null ? 'font-semibold' : 'font-medium'}"
+                  style="${activeId === null
+                    ? `background: color-mix(in srgb, ${accent} 15%, transparent); border-color: ${accent}; color: ${accent};`
+                    : `background: var(--bg-surface); border-color: var(--border); color: var(--text-secondary);`}">
+            All
+          </button>
+          ${cats.map(cat => {
+            const sel = activeId === cat.id;
+            return `
+              <button onclick="selectCategory(${cat.id})"
+                      class="px-3 py-1.5 rounded-full text-xs border flex items-center gap-1.5 transition active:scale-95 ${sel ? 'font-semibold' : 'font-medium'}"
+                      style="${sel
+                        ? `background: color-mix(in srgb, ${accent} 15%, transparent); border-color: ${accent}; color: ${accent};`
+                        : `background: var(--bg-surface); border-color: var(--border); color: var(--text-secondary);`}">
+                <span class="w-2 h-2 rounded-full shrink-0" style="background: ${cat.colorHex};"></span>
+                <span>${escapeHtml(cat.name)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderFab() {
+      const bottomStyle = `bottom: calc(82px + env(safe-area-inset-bottom));`;
+      if (ui.tab === 'TASKS') {
+        return `
+          <button onclick="openModal('TASK_EDITOR', null)" aria-label="New Task"
+                  class="fixed right-5 z-30 w-14 h-14 rounded-2xl shadow-lg flex items-center justify-center text-white active:scale-95 transition"
+                  style="${bottomStyle} background: var(--accent-tasks);">
+            ${ICONS.plus}
+          </button>
+        `;
+      }
+      if (ui.tab === 'IDEAS') {
+        const hasSpeech = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+        return `
+          <div class="fixed right-5 z-30 flex flex-col items-end gap-2.5" style="${bottomStyle}">
+            ${hasSpeech ? `
+              <button onclick="openModal('IDEA_CAPTURE', { dictate: true })" aria-label="Dictate Idea"
+                      class="w-11 h-11 rounded-2xl shadow-md border flex items-center justify-center active:scale-95 transition"
+                      style="background: var(--bg-surface); border-color: var(--border); color: var(--accent-ideas);">
+                ${ICONS.mic}
+              </button>
+            ` : ''}
+            <button onclick="openModal('IDEA_CAPTURE', { dictate: false })" aria-label="New Idea"
+                    class="w-14 h-14 rounded-2xl shadow-lg flex items-center justify-center text-white active:scale-95 transition"
+                    style="background: var(--accent-ideas);">
+              ${ICONS.plus}
+            </button>
+          </div>
+        `;
+      }
+      if (ui.tab === 'COMMONPLACE') {
+        return `
+          <button onclick="openModal('CP_EDITOR', null)" aria-label="Add Passage"
+                  class="fixed right-5 z-30 w-14 h-14 rounded-2xl shadow-lg flex items-center justify-center text-white active:scale-95 transition"
+                  style="${bottomStyle} background: var(--accent-commonplace);">
+            ${ICONS.plus}
+          </button>
+        `;
+      }
+      return '';
+    }
+
+    /* =========================================================================
+       9. MODULE VIEWS: TASKS, WEEK, IDEAS, COMMONPLACE
+       ========================================================================= */
+    function renderTasksView() {
+      const activeCat = ui.selectedTaskCat ? getCategoryById(ui.selectedTaskCat) : null;
+      const isShopping = activeCat?.shoppingMode === true;
+      const todayEpoch = localDateToEpochDay();
+
+      const filtered = db.tasks
+        .filter(t => ui.selectedTaskCat === null || t.categoryId === ui.selectedTaskCat)
+        .sort((a, b) => {
+          if (a.completed !== b.completed) return a.completed ? 1 : -1;
+          const aDue = a.dueDateEpochDay ?? 9999999;
+          const bDue = b.dueDateEpochDay ?? 9999999;
+          if (aDue !== bDue) return aDue - bDue;
+          return (b.createdAt || 0) - (a.createdAt || 0);
+        });
+
+      const pending = filtered.filter(t => !t.completed);
+      const completed = filtered.filter(t => t.completed);
+      const focusBlk = getCurrentFocusBlock();
+      const focusCat = focusBlk ? getCategoryById(focusBlk.categoryId) : null;
+
+      let html = '<div class="space-y-3.5">';
+
+      if (focusCat && !isShopping) {
+        html += `
+          <div onclick="selectCategory(${ui.selectedTaskCat === focusCat.id ? 'null' : focusCat.id})"
+               class="px-3.5 py-2.5 rounded-xl border flex items-center justify-between cursor-pointer active:opacity-80"
+               style="background: ${focusCat.colorHex}22; border-color: ${focusCat.colorHex}66;">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full" style="background: ${focusCat.colorHex};"></span>
+              <span class="text-xs font-semibold" style="color: var(--text-primary);">Now: ${escapeHtml(focusCat.name)} · until ${formatHourClock(focusBlk.endHourInclusive + 1)}</span>
+            </div>
+            <span class="text-xs font-bold" style="color: ${focusCat.colorHex};">${ui.selectedTaskCat === focusCat.id ? 'Show All' : 'Filter'}</span>
+          </div>
+        `;
+      }
+
+      if (isShopping) {
+        html += `
+          <div class="px-3.5 py-2 rounded-xl flex items-center justify-between"
+               style="background: color-mix(in srgb, var(--accent-tasks) 14%, transparent); color: var(--accent-tasks);">
+            <span class="text-xs font-semibold">Shopping List Mode · Due dates hidden</span>
+            <span class="text-[11px] font-medium">Rapid add</span>
+          </div>
+        `;
+      }
+
+      if (pending.length === 0 && completed.length === 0) {
+        html += `
+          <div class="py-14 text-center text-sm" style="color: var(--text-muted);">
+            No tasks here yet. Tap <strong>+</strong> to add one.
+          </div>
+        `;
+      } else {
+        if (pending.length === 0) {
+          html += `<div class="py-8 text-center text-sm" style="color: var(--text-muted);">All items checked off!</div>`;
+        } else if (isShopping) {
+          html += renderTaskCardGroup(pending, true);
+        } else {
+          const dueToday = pending.filter(t => t.dueDateEpochDay != null && t.dueDateEpochDay <= todayEpoch);
+          const dueWeek = pending.filter(t => t.dueDateEpochDay != null && t.dueDateEpochDay > todayEpoch && t.dueDateEpochDay <= todayEpoch + 7);
+          const dueLater = pending.filter(t => t.dueDateEpochDay == null || t.dueDateEpochDay > todayEpoch + 7);
+
+          [
+            ['DUE TODAY', dueToday, 'var(--accent-tasks)'],
+            ['DUE THIS WEEK', dueWeek, 'var(--text-muted)'],
+            ['DUE LATER', dueLater, 'var(--text-muted)']
+          ].forEach(([label, list, color]) => {
+            if (!list.length) return;
+            html += `
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold tracking-wider pl-1.5" style="color: ${color};">${label}</div>
+                ${renderTaskCardGroup(list, false)}
+              </div>
+            `;
+          });
+        }
+
+        if (completed.length > 0) {
+          html += `
+            <div class="pt-2 space-y-2">
+              <div class="flex items-center justify-between px-1">
+                <button onclick="toggleCompletedSection()" class="text-xs font-semibold" style="color: var(--text-secondary);">
+                  ${ui.completedExpanded ? '▾' : '▸'} Completed (${completed.length})
+                </button>
+                <div class="flex items-center gap-3">
+                  ${isShopping ? `<button onclick="uncheckCompleted()" class="text-xs font-semibold" style="color: var(--accent-tasks);">Uncheck All</button>` : ''}
+                  <button onclick="clearCompleted()" class="text-xs font-semibold" style="color: var(--danger);">Clear</button>
+                </div>
+              </div>
+              ${ui.completedExpanded ? renderTaskCardGroup(completed, isShopping) : ''}
+            </div>
+          `;
+        }
+      }
+
+      html += '</div>';
+      return html;
+    }
+
+    function renderTaskCardGroup(list, forceHideDue) {
+      return `
+        <div class="rounded-2xl border overflow-hidden divide-y" style="background: var(--bg-surface); border-color: var(--border); --tw-divide-opacity: 1;">
+          ${list.map(task => {
+            const cat = getCategoryById(task.categoryId);
+            const hideDue = forceHideDue || cat?.shoppingMode === true;
+            const due = !hideDue ? formatDueDate(task.dueDateEpochDay) : null;
+            return `
+              <div class="flex items-center gap-3 px-3.5 py-3.5 active:opacity-80" style="border-color: var(--border);">
+                <button onclick="event.stopPropagation(); toggleTaskById(${task.id})"
+                        aria-label="Toggle task"
+                        class="w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition"
+                        style="${task.completed
+                          ? `background: var(--accent-tasks); border-color: var(--accent-tasks); color: #fff;`
+                          : `border-color: var(--text-muted);`}">
+                  ${task.completed ? ICONS.check : ''}
+                </button>
+                <div onclick="openModal('TASK_EDITOR', ${task.id})" class="flex-1 min-w-0 flex items-center gap-2.5 cursor-pointer">
+                  ${cat ? `<span class="w-2 h-2 rounded-full shrink-0" style="background: ${cat.colorHex};"></span>` : ''}
+                  <div class="flex-1 min-w-0">
+                    <div class="text-scaled-body font-medium truncate ${task.completed ? 'line-through' : ''}"
+                         style="color: ${task.completed ? 'var(--text-muted)' : 'var(--text-primary)'};">
+                      ${escapeHtml(task.title)}
+                    </div>
+                    ${!hideDue && task.recurrence && task.recurrence !== 'NONE' ? `
+                      <div class="text-[11px] font-medium" style="color: var(--accent-tasks);">↻ ${formatRecurrence(task.recurrence, task.recurrenceInterval)}</div>
+                    ` : ''}
+                  </div>
+                  ${due ? `
+                    <span class="text-xs shrink-0 ${due.overdue ? 'font-semibold' : 'font-medium'}"
+                          style="color: ${due.overdue ? 'var(--danger)' : 'var(--text-muted)'};">
+                      ${due.label}
+                    </span>
+                  ` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderWeekView() {
+      const workCats = getCategories('TASKS').filter(c => !c.shoppingMode);
+      const catMap = Object.fromEntries(workCats.map(c => [c.id, c]));
+      if (ui.selectedBrushCatId === undefined || (ui.selectedBrushCatId !== null && !catMap[ui.selectedBrushCatId])) {
+        ui.selectedBrushCatId = workCats[0]?.id ?? null;
+      }
+
+      const today = new Date();
+      const todayEpoch = localDateToEpochDay(today);
+      const nowHour = today.getHours();
+      const defaultMon = targetWeekMondayEpoch(today);
+      const monEpoch = ui.weekMonday;
+      const prevMon = monEpoch - 7;
+
+      const weekBlocks = db.weeklyBlocks.filter(b => b.weekStartEpochDay === monEpoch);
+      const blockMap = {};
+      weekBlocks.forEach(b => { blockMap[`${b.dayOfWeek}_${b.hour}`] = b; });
+      const prevHasBlocks = db.weeklyBlocks.some(b => b.weekStartEpochDay === prevMon);
+
+      const sundayGate = isSundayPlanningNeeded() && monEpoch === defaultMon;
+      const isPlanned = db.plannedWeeks.some(p => p.weekStartEpochDay === monEpoch);
+      const isPastWithBlocks = monEpoch < defaultMon && weekBlocks.length > 0;
+      const isLocked = isPlanned || isPastWithBlocks;
+      const isEditMode = sundayGate || !isLocked || ui.weekManualEdit;
+
+      const hrsByCat = {};
+      weekBlocks.forEach(b => { hrsByCat[b.categoryId] = (hrsByCat[b.categoryId] || 0) + 1; });
+
+      const rangeLabel = `${formatShortDate(monEpoch)} – ${formatShortDate(monEpoch + 5)}`;
+      let subtitle = epochDayToDate(monEpoch).getFullYear().toString();
+      if (monEpoch === defaultMon) subtitle = getDayOfWeekMon1(today) === 7 ? 'Upcoming Week' : 'This Week';
+      else if (monEpoch === defaultMon + 7) subtitle = 'Next Week';
+      else if (monEpoch === defaultMon - 7) subtitle = 'Last Week';
+      if (isEditMode && !sundayGate) subtitle += ' · Editing';
+
+      const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const rowH = isEditMode ? '44px' : '54px';
+
+      let html = '<div class="space-y-3">';
+
+      if (sundayGate) {
+        html += `
+          <div class="p-3.5 rounded-2xl border space-y-2.5"
+               style="background: color-mix(in srgb, var(--accent-week) 13%, transparent); border-color: color-mix(in srgb, var(--accent-week) 45%, transparent);">
+            <div class="text-sm font-bold" style="color: var(--text-primary);">Plan Your Upcoming Week (Mon–Sat)</div>
+            <p class="text-xs leading-relaxed" style="color: var(--text-secondary);">
+              Pick a category below and tap hours to block your week, or copy last week's schedule and tweak it.
+            </p>
+            <div class="flex gap-2">
+              ${prevHasBlocks ? `
+                <button onclick="copyPrevWeek()" class="flex-1 py-2 px-3 rounded-xl border text-xs font-semibold" style="border-color: var(--accent-week); color: var(--accent-week);">
+                  Copy Last Week
+                </button>
+              ` : ''}
+              <button onclick="confirmWeek()" class="flex-1 py-2 px-3 rounded-xl text-xs font-semibold text-white" style="background: var(--accent-week);">
+                Confirm Week
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      // Header Row
+      html += `
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1">
+            ${!sundayGate ? `<button onclick="shiftWeek(-7)" class="p-1.5 rounded-lg" style="color: var(--text-secondary);">‹</button>` : ''}
+            <div>
+              <div class="font-bold text-base leading-tight" style="color: var(--text-primary);">${rangeLabel}</div>
+              <div class="text-[11px]" style="color: var(--text-muted);">${subtitle}</div>
+            </div>
+            ${!sundayGate ? `<button onclick="shiftWeek(7)" class="p-1.5 rounded-lg" style="color: var(--text-secondary);">›</button>` : ''}
+          </div>
+          <div class="flex items-center gap-1.5">
+            ${isEditMode ? `
+              ${!sundayGate && prevHasBlocks ? `<button onclick="copyPrevWeek()" class="px-2.5 py-1.5 rounded-full border text-[11px] font-semibold" style="background: var(--bg-surface); border-color: var(--border); color: var(--accent-week);">Copy Prev</button>` : ''}
+              ${weekBlocks.length > 0 ? `<button onclick="openModal('CONFIRM_CLEAR_WEEK')" class="px-2.5 py-1.5 rounded-full border text-[11px] font-medium" style="background: var(--bg-surface); border-color: var(--border); color: var(--text-muted);">Clear</button>` : ''}
+              ${!sundayGate && (isLocked || weekBlocks.length > 0) ? `<button onclick="finishWeekEdit()" class="px-3 py-1.5 rounded-full text-xs font-bold text-white" style="background: var(--accent-week);">Done</button>` : ''}
+            ` : `
+              <button onclick="startWeekEdit()" class="px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1" style="background: var(--bg-surface); border-color: var(--border); color: var(--text-secondary);">
+                ${ICONS.edit} <span>Edit</span>
+              </button>
+            `}
+          </div>
+        </div>
+      `;
+
+      // Paintbrush bar (Edit mode only)
+      if (isEditMode) {
+        html += `<div class="flex flex-wrap gap-1.5">`;
+        workCats.forEach(cat => {
+          const sel = ui.selectedBrushCatId === cat.id;
+          const hrs = hrsByCat[cat.id] || 0;
+          const label = cat.weeklyTargetHours > 0 ? `${cat.name} · ${hrs}/${cat.weeklyTargetHours}h` : cat.name;
+          html += `
+            <button onclick="selectBrush(${cat.id})"
+                    class="px-3 py-1.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 transition active:scale-95"
+                    style="${sel
+                      ? `background: ${cat.colorHex}; border-color: ${cat.colorHex}; color: #fff;`
+                      : `background: var(--bg-surface); border-color: var(--border); color: var(--text-primary);`}">
+              <span class="w-2 h-2 rounded-full" style="background: ${sel ? '#fff' : cat.colorHex};"></span>
+              <span>${escapeHtml(label)}</span>
+            </button>
+          `;
+        });
+        const eraseSel = ui.selectedBrushCatId === null;
+        html += `
+          <button onclick="selectBrush(null)"
+                  class="px-3 py-1.5 rounded-full text-xs font-medium border transition active:scale-95"
+                  style="${eraseSel
+                    ? `background: var(--text-secondary); border-color: var(--text-secondary); color: #fff;`
+                    : `background: var(--bg-surface); border-color: var(--border); color: var(--text-secondary);`}">
+            ⌫ Erase
+          </button>
+        </div>`;
+      }
+
+      // 6-Day x 9-Hour Grid
+      html += `
+        <div class="rounded-2xl border p-2.5" style="background: var(--bg-surface); border-color: var(--border);">
+          <div class="grid items-center mb-1.5" style="grid-template-columns: 32px repeat(6, 1fr);">
+            <div></div>
+            ${dayNames.map((name, idx) => {
+              const colEpoch = monEpoch + idx;
+              const isToday = colEpoch === todayEpoch;
+              return `
+                <div class="text-center leading-tight">
+                  <div class="text-[11px] ${isToday ? 'font-bold' : 'font-semibold'}" style="color: ${isToday ? 'var(--accent-week)' : 'var(--text-secondary)'};">${name}</div>
+                  <div class="text-[10px]" style="color: ${isToday ? 'var(--accent-week)' : 'var(--text-muted)'};">${epochDayToDate(colEpoch).getDate()}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+      `;
+
+      for (let hour = 8; hour <= 16; hour++) {
+        html += `<div class="grid items-center" style="grid-template-columns: 32px repeat(6, 1fr); height: ${rowH};">
+          <div class="text-[10px] text-right pr-1.5" style="color: var(--text-muted);">${formatHourShort(hour)}</div>`;
+        for (let day = 1; day <= 6; day++) {
+          const blk = blockMap[`${day}_${hour}`];
+          const prev = blockMap[`${day}_${hour - 1}`];
+          const next = blockMap[`${day}_${hour + 1}`];
+          const cat = blk ? catMap[blk.categoryId] : null;
+          const sameAbove = blk && prev && prev.categoryId === blk.categoryId;
+          const sameBelow = blk && next && next.categoryId === blk.categoryId;
+          const isNow = (monEpoch + day - 1) === todayEpoch && nowHour === hour;
+
+          const rTop = sameAbove ? '0px' : '7px';
+          const rBot = sameBelow ? '0px' : '7px';
+          const pTop = sameAbove ? '0px' : '1.5px';
+          const pBot = sameBelow ? '0px' : '1.5px';
+          const bg = cat
+            ? cat.colorHex
+            : isNow ? 'color-mix(in srgb, var(--accent-week) 15%, transparent)' : 'color-mix(in srgb, var(--bg-surface-alt) 65%, transparent)';
+
+          html += `
+            <div class="h-full px-[1.5px]" style="padding-top: ${pTop}; padding-bottom: ${pBot};">
+              <div onclick="handleWeekCellTap(${day}, ${hour}, ${isEditMode})"
+                   class="w-full h-full px-1 py-0.5 overflow-hidden cursor-pointer select-none transition active:opacity-80"
+                   style="background: ${bg}; border-radius: ${rTop} ${rTop} ${rBot} ${rBot}; ${isNow ? 'outline: 1.5px solid var(--text-primary); outline-offset: -1.5px;' : ''}">
+                ${blk && cat && !sameAbove ? `
+                  <div class="text-[10px] font-bold text-white leading-tight truncate">${escapeHtml(cat.name)}</div>
+                  ${blk.note ? `<div class="text-[9px] text-white/90 leading-tight truncate">${escapeHtml(blk.note)}</div>` : ''}
+                ` : blk && blk.note && sameAbove ? `
+                  <div class="text-[9px] text-white/90 leading-tight truncate">${escapeHtml(blk.note)}</div>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }
+        html += '</div>';
+      }
+      html += '</div>';
+
+      // Bottom Hours Summary
+      const summary = workCats.filter(c => (hrsByCat[c.id] || 0) > 0 || c.weeklyTargetHours > 0);
+      if (summary.length) {
+        html += `<div class="flex flex-wrap gap-1.5">`;
+        summary.forEach(cat => {
+          const hrs = hrsByCat[cat.id] || 0;
+          const target = cat.weeklyTargetHours || 0;
+          const met = target > 0 && hrs >= target;
+          const label = target > 0 ? `${cat.name} · ${hrs} / ${target}h` : `${cat.name} · ${hrs}h`;
+          html += `
+            <div class="px-2.5 py-1 rounded-full border text-xs flex items-center gap-1.5"
+                 style="background: ${met ? `${cat.colorHex}20` : 'var(--bg-surface)'}; border-color: ${met ? `${cat.colorHex}80` : 'var(--border)'}; color: ${met ? 'var(--text-primary)' : 'var(--text-secondary)'};">
+              <span class="w-2 h-2 rounded-full" style="background: ${cat.colorHex};"></span>
+              <span class="${met ? 'font-semibold' : 'font-medium'}">${escapeHtml(label)}</span>
+              ${met ? `<span style="color: ${cat.colorHex};">✓</span>` : ''}
+            </div>
+          `;
+        });
+        html += '</div>';
+      }
+
+      html += `<div class="text-[11px] pl-1" style="color: var(--text-muted);">${isEditMode ? 'Tip: Tap cells to paint or erase · Tap Done for a clean reading view' : 'Tip: Tap any colored block to view its focus note & tasks due this week'}</div>`;
+      html += '</div>';
+      return html;
+    }
+
+    function renderIdeasView() {
+      const activeIdeas = db.ideas.filter(i => !i.deletedAt);
+      const trashedCount = db.ideas.filter(i => !!i.deletedAt).length;
+      const archivedCount = activeIdeas.filter(i => i.archived).length;
+      const filtered = activeIdeas
+        .filter(i => !!i.archived === ui.showArchivedIdeas && (ui.selectedIdeaCat === null || i.categoryId === ui.selectedIdeaCat))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      let html = '<div class="space-y-3">';
+
+      if (archivedCount > 0 || ui.showArchivedIdeas || trashedCount > 0) {
+        html += `
+          <div class="flex items-center justify-between text-xs px-0.5">
+            <span class="font-semibold" style="color: var(--text-secondary);">${ui.showArchivedIdeas ? 'Archived Ideas' : 'Active Ideas'}</span>
+            <div class="flex items-center gap-3">
+              ${(archivedCount > 0 || ui.showArchivedIdeas) ? `
+                <button onclick="toggleArchivedIdeas()" class="font-semibold" style="color: var(--accent-ideas);">
+                  ${ui.showArchivedIdeas ? 'Back to Active' : `Archived (${archivedCount})`}
+                </button>
+              ` : ''}
+              ${trashedCount > 0 ? `<button onclick="openModal('TRASH')" class="font-semibold" style="color: var(--text-muted);">Trash (${trashedCount})</button>` : ''}
+            </div>
+          </div>
+        `;
+      }
+
+      if (filtered.length === 0) {
+        html += `
+          <div class="py-14 text-center text-sm" style="color: var(--text-muted);">
+            ${ui.showArchivedIdeas ? 'No archived ideas.' : 'No ideas yet. Tap + or the mic to capture a thought.'}
+          </div>
+        `;
+      } else {
+        filtered.forEach(idea => {
+          const cat = getCategoryById(idea.categoryId);
+          html += `
+            <div onclick="openModal('IDEA_DETAIL', ${idea.id})"
+                 class="p-4 rounded-2xl border space-y-2.5 cursor-pointer active:opacity-85 transition"
+                 style="background: var(--bg-surface); border-color: var(--border);">
+              <div class="text-scaled-body whitespace-pre-wrap line-clamp-4" style="color: var(--text-primary);">${escapeHtml(idea.text)}</div>
+              <div class="flex items-center justify-between text-xs">
+                <div class="flex items-center gap-1.5">
+                  ${cat ? `<span class="w-2 h-2 rounded-full" style="background: ${cat.colorHex};"></span><span style="color: var(--text-secondary);">${escapeHtml(cat.name)}</span>` : ''}
+                </div>
+                <span style="color: var(--text-muted);">${formatTimestamp(idea.createdAt)}</span>
+              </div>
+            </div>
+          `;
+        });
+      }
+
+      html += '</div>';
+      return html;
+    }
+
+    function renderCommonplaceView() {
+      const active = db.commonplace.filter(c => !c.deletedAt);
+      const trashedCount = db.commonplace.filter(c => !!c.deletedAt).length;
+      const filtered = active
+        .filter(c => ui.selectedCpCat === null || (c.tagIds || []).includes(ui.selectedCpCat))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      let html = '<div class="space-y-3.5">';
+
+      if (trashedCount > 0) {
+        html += `
+          <div class="flex justify-end text-xs">
+            <button onclick="openModal('TRASH')" class="font-semibold" style="color: var(--text-muted);">Trash (${trashedCount})</button>
+          </div>
+        `;
+      }
+
+      if (filtered.length === 0) {
+        html += `
+          <div class="py-14 text-center text-sm" style="color: var(--text-muted);">
+            No passages in this theme yet. Tap <strong>+</strong> to add a quote or poem.
+          </div>
+        `;
+      } else {
+        filtered.forEach(entry => {
+          const tags = (entry.tagIds || []).map(getCategoryById).filter(Boolean);
+          html += `
+            <div onclick="openModal('CP_READER', ${entry.id})"
+                 class="rounded-2xl border overflow-hidden flex cursor-pointer active:opacity-85 transition"
+                 style="background: var(--bg-surface); border-color: var(--border);">
+              <div class="w-1 shrink-0" style="background: var(--accent-commonplace);"></div>
+              <div class="p-4 space-y-2.5 flex-1 min-w-0">
+                <div class="font-serif-locus text-scaled-serif ${entry.isPoem ? 'whitespace-pre-wrap' : ''} line-clamp-5" style="color: var(--text-primary);">${escapeHtml(entry.text)}</div>
+                <div class="font-serif-locus italic text-xs" style="color: var(--text-secondary);">
+                  — ${escapeHtml(entry.author || 'Unknown')}${entry.source ? `, ${escapeHtml(entry.source)}` : ''}
+                </div>
+                ${tags.length ? `
+                  <div class="flex flex-wrap gap-1.5 pt-0.5">
+                    ${tags.map(t => `<span class="px-2.5 py-0.5 rounded-full text-[11px]" style="background: var(--bg-surface-alt); color: var(--text-secondary);">${escapeHtml(t.name)}</span>`).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        });
+      }
+
+      html += '</div>';
+      return html;
+    }
+
+    /* =========================================================================
+       10. MODALS, BOTTOM SHEETS & FULL-SCREEN OVERLAYS
+       ========================================================================= */
+    function renderModal() {
+      const root = document.getElementById('modal-root');
+      if (!ui.modal) {
+        root.innerHTML = '';
+        return;
+      }
+      const { type, payload } = ui.modal;
+      if (type === 'TASK_EDITOR') root.innerHTML = renderTaskEditorSheet(payload);
+      else if (type === 'IDEA_CAPTURE') root.innerHTML = renderIdeaCaptureSheet(payload);
+      else if (type === 'IDEA_DETAIL') root.innerHTML = renderIdeaDetailScreen(payload);
+      else if (type === 'CP_EDITOR') root.innerHTML = renderCpEditorSheet(payload);
+      else if (type === 'CP_READER') root.innerHTML = renderCpReaderScreen(payload);
+      else if (type === 'BLOCK_FOCUS') root.innerHTML = renderBlockFocusSheet(payload);
+      else if (type === 'SEARCH') root.innerHTML = renderSearchScreen();
+      else if (type === 'SETTINGS') root.innerHTML = renderSettingsScreen();
+      else if (type === 'TRASH') root.innerHTML = renderTrashScreen();
+      else if (type === 'EDIT_CAT') root.innerHTML = renderEditCategoryModal(payload);
+      else if (type === 'CONFIRM_CLEAR_WEEK') root.innerHTML = renderConfirmDialog('Clear Week?', 'Remove all painted blocks for this week?', 'Clear', 'confirmClearWeekNow()');
+      else if (type === 'CONFIRM_EMPTY_TRASH') root.innerHTML = renderConfirmDialog('Empty Trash?', 'Permanently delete all trashed ideas and passages?', 'Empty Trash', 'confirmEmptyTrashNow()');
+    }
+
+    function renderConfirmDialog(title, body, confirmLabel, actionJs) {
+      return `
+        <div class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-5">
+          <div class="w-full max-w-sm rounded-2xl border p-5 space-y-4 animate-slide-up" style="background: var(--bg-surface); border-color: var(--border);">
+            <h3 class="text-base font-bold" style="color: var(--text-primary);">${escapeHtml(title)}</h3>
+            <p class="text-sm" style="color: var(--text-secondary);">${escapeHtml(body)}</p>
+            <div class="flex justify-end gap-2">
+              <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm font-medium" style="color: var(--text-secondary);">Cancel</button>
+              <button onclick="${actionJs}" class="px-4 py-2 rounded-xl text-sm font-bold text-white" style="background: var(--danger);">${escapeHtml(confirmLabel)}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Task Editor Sheet (Persistent: explicit Cancel & Save) ---- */
+    let draftTask = null;
+
+    function initDraftTask(taskId) {
+      const existing = taskId ? db.tasks.find(t => t.id === taskId) : null;
+      const cats = getCategories('TASKS');
+      draftTask = existing ? { ...existing } : {
+        id: null,
+        title: '',
+        categoryId: ui.selectedTaskCat ?? cats[0]?.id ?? null,
+        dueDateEpochDay: null,
+        recurrence: 'NONE',
+        recurrenceInterval: 1,
+        completed: false,
+        notes: ''
+      };
+    }
+
+    function renderTaskEditorSheet() {
+      const cats = getCategories('TASKS');
+      const selectedCat = getCategoryById(draftTask.categoryId);
+      const isShopping = selectedCat?.shoppingMode === true;
+      const today = localDateToEpochDay();
+      const sat = upcomingSaturdayEpoch();
+      const eom = endOfMonthEpoch();
+      const presets = [
+        ['No Date', null],
+        ['Today', today],
+        ['Tomorrow', today + 1],
+        ['This Week', sat],
+        ['This Month', eom]
+      ];
+
+      return `
+        <div class="fixed inset-0 z-40 bg-black/45 flex items-end justify-center">
+          <div class="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-3xl border-t p-5 safe-bottom space-y-4 animate-slide-up"
+               style="background: var(--bg-surface); border-color: var(--border);">
+            <h2 class="text-lg font-bold" style="color: var(--text-primary);">
+              ${draftTask.id ? 'Edit Task' : isShopping ? 'Add Item' : 'New Task'}
+            </h2>
+
+            <input id="task-title-input" type="text" value="${escapeHtml(draftTask.title)}"
+                   oninput="draftTask.title = this.value"
+                   onkeydown="if(event.key==='Enter'){ event.preventDefault(); saveDraftTask(${isShopping && !draftTask.id}); }"
+                   placeholder="${isShopping ? 'Item name (Enter = rapid add)' : 'What needs to get done?'}"
+                   class="w-full px-3.5 py-3 rounded-xl border text-base outline-none"
+                   style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+
+            <div class="space-y-1.5">
+              <div class="text-xs font-semibold" style="color: var(--text-secondary);">Category</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${cats.map(c => {
+                  const sel = draftTask.categoryId === c.id;
+                  return `
+                    <button onclick="draftTask.categoryId=${c.id}; renderModal();"
+                            class="px-3 py-1.5 rounded-full text-xs border flex items-center gap-1.5 ${sel ? 'font-semibold' : ''}"
+                            style="${sel ? `background: color-mix(in srgb, var(--accent-tasks) 15%, transparent); border-color: var(--accent-tasks); color: var(--accent-tasks);` : `background: var(--bg-app); border-color: var(--border); color: var(--text-secondary);`}">
+                      <span class="w-2 h-2 rounded-full" style="background: ${c.colorHex};"></span>
+                      ${escapeHtml(c.name)}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            ${!isShopping ? `
+              <div class="space-y-1.5">
+                <div class="text-xs font-semibold" style="color: var(--text-secondary);">Due Date</div>
+                <div class="flex flex-wrap gap-1.5 items-center">
+                  ${presets.map(([label, epoch]) => {
+                    const sel = draftTask.dueDateEpochDay === epoch;
+                    return `
+                      <button onclick="draftTask.dueDateEpochDay=${epoch === null ? 'null' : epoch}; renderModal();"
+                              class="px-3 py-1.5 rounded-full text-xs border ${sel ? 'font-semibold' : ''}"
+                              style="${sel ? `background: color-mix(in srgb, var(--accent-tasks) 15%, transparent); border-color: var(--accent-tasks); color: var(--accent-tasks);` : `background: var(--bg-app); border-color: var(--border); color: var(--text-secondary);`}">
+                        ${label}
+                      </button>
+                    `;
+                  }).join('')}
+                  <input type="date" value="${epochDayToIso(draftTask.dueDateEpochDay)}"
+                         onchange="draftTask.dueDateEpochDay = isoToEpochDay(this.value); renderModal();"
+                         class="px-2.5 py-1 rounded-full text-xs border"
+                         style="background: var(--bg-app); border-color: var(--border); color: var(--text-secondary);" />
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <div class="text-xs font-semibold" style="color: var(--text-secondary);">Repeat</div>
+                <div class="flex flex-wrap gap-1.5">
+                  ${RECURRENCE_RULES.map(r => {
+                    const sel = draftTask.recurrence === r.key;
+                    return `
+                      <button onclick="draftTask.recurrence='${r.key}'; if('${r.key}'==='NONE'||'${r.key}'==='WEEKDAYS') draftTask.recurrenceInterval=1; renderModal();"
+                              class="px-3 py-1.5 rounded-full text-xs border ${sel ? 'font-semibold' : ''}"
+                              style="${sel ? `background: color-mix(in srgb, var(--accent-tasks) 15%, transparent); border-color: var(--accent-tasks); color: var(--accent-tasks);` : `background: var(--bg-app); border-color: var(--border); color: var(--text-secondary);`}">
+                        ${r.label}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+                ${draftTask.recurrence !== 'NONE' && draftTask.recurrence !== 'WEEKDAYS' ? `
+                  <div class="flex items-center justify-between px-3 py-2 rounded-xl border mt-1.5" style="background: var(--bg-surface-alt); border-color: var(--border);">
+                    <span class="text-xs font-medium">${formatRecurrence(draftTask.recurrence, draftTask.recurrenceInterval)}</span>
+                    <div class="flex items-center gap-2">
+                      <button onclick="draftTask.recurrenceInterval = Math.max(1, (draftTask.recurrenceInterval||1)-1); renderModal();" class="w-7 h-7 rounded-full border font-bold" style="background: var(--bg-surface); border-color: var(--border);">−</button>
+                      <span class="text-xs font-bold w-6 text-center" style="color: var(--accent-tasks);">${draftTask.recurrenceInterval || 1}</span>
+                      <button onclick="draftTask.recurrenceInterval = Math.min(30, (draftTask.recurrenceInterval||1)+1); renderModal();" class="w-7 h-7 rounded-full border font-bold" style="background: var(--bg-surface); border-color: var(--border);">+</button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+
+              <textarea rows="2" oninput="draftTask.notes = this.value" placeholder="Notes (optional)"
+                        class="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                        style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);">${escapeHtml(draftTask.notes)}</textarea>
+            ` : ''}
+
+            ${draftTask.id ? `
+              <div class="flex gap-2">
+                <button onclick="deleteDraftTask()" class="flex-1 py-2.5 rounded-xl border text-sm font-semibold" style="border-color: var(--danger); color: var(--danger);">Delete</button>
+                ${draftTask.completed ? `<button onclick="draftTask.completed=false; saveDraftTask(false);" class="flex-1 py-2.5 rounded-xl border text-sm font-semibold" style="border-color: var(--accent-tasks); color: var(--accent-tasks);">Restore</button>` : ''}
+              </div>
+            ` : ''}
+
+            <div class="flex gap-2.5 pt-1">
+              <button onclick="closeModal()" class="flex-1 py-3 rounded-xl border text-sm font-semibold" style="border-color: var(--border); color: var(--text-secondary);">Cancel</button>
+              <button onclick="saveDraftTask(false)" class="flex-[1.5] py-3 rounded-xl text-sm font-bold text-white" style="background: var(--accent-tasks);">Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Idea Capture Sheet (with Safari Voice Dictation) ---- */
+    let draftIdea = null;
+
+    function initDraftIdea(opts = {}) {
+      const cats = getCategories('IDEAS');
+      draftIdea = {
+        text: '',
+        categoryId: ui.selectedIdeaCat ?? cats[0]?.id ?? null
+      };
+      if (opts.dictate) {
+        setTimeout(() => toggleDictation(), 120);
+      }
+    }
+
+    function renderIdeaCaptureSheet() {
+      const cats = getCategories('IDEAS');
+      const hasSpeech = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+      return `
+        <div class="fixed inset-0 z-40 bg-black/45 flex items-end justify-center">
+          <div class="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-3xl border-t p-5 safe-bottom space-y-4 animate-slide-up"
+               style="background: var(--bg-surface); border-color: var(--border);">
+            <div class="flex items-center justify-between">
+              <h2 class="text-lg font-bold" style="color: var(--text-primary);">Capture Idea</h2>
+              ${hasSpeech ? `
+                <button onclick="toggleDictation()" class="px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 border ${ui.isDictating ? 'animate-mic' : ''}"
+                        style="${ui.isDictating ? `background: var(--accent-ideas); border-color: var(--accent-ideas); color: #fff;` : `background: var(--bg-app); border-color: var(--border); color: var(--accent-ideas);`}">
+                  ${ui.isDictating ? '● Listening… Tap to stop' : '🎙 Dictate'}
+                </button>
+              ` : ''}
+            </div>
+
+            <textarea id="idea-text-input" rows="5" oninput="draftIdea.text = this.value" placeholder="Jot down a thought or tap Dictate…"
+                      class="w-full px-3.5 py-3 rounded-xl border text-base outline-none"
+                      style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);">${escapeHtml(draftIdea.text)}</textarea>
+
+            <div class="flex flex-wrap gap-1.5">
+              ${cats.map(c => {
+                const sel = draftIdea.categoryId === c.id;
+                return `
+                  <button onclick="draftIdea.categoryId=${c.id}; renderModal();"
+                          class="px-3 py-1.5 rounded-full text-xs border flex items-center gap-1.5 ${sel ? 'font-semibold' : ''}"
+                          style="${sel ? `background: color-mix(in srgb, var(--accent-ideas) 15%, transparent); border-color: var(--accent-ideas); color: var(--accent-ideas);` : `background: var(--bg-app); border-color: var(--border); color: var(--text-secondary);`}">
+                    <span class="w-2 h-2 rounded-full" style="background: ${c.colorHex};"></span>
+                    ${escapeHtml(c.name)}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+
+            <div class="flex gap-2.5 pt-1">
+              <button onclick="stopDictation(); closeModal();" class="flex-1 py-3 rounded-xl border text-sm font-semibold" style="border-color: var(--border); color: var(--text-secondary);">Cancel</button>
+              <button onclick="saveDraftIdea()" class="flex-[1.5] py-3 rounded-xl text-sm font-bold text-white" style="background: var(--accent-ideas);">Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Idea Detail Screen ---- */
+    let detailIdeaDraft = null;
+    function renderIdeaDetailScreen(ideaId) {
+      const idea = db.ideas.find(i => i.id === ideaId);
+      if (!idea) { closeModal(); return ''; }
+      if (!detailIdeaDraft || detailIdeaDraft.id !== ideaId) detailIdeaDraft = { ...idea };
+      const cats = getCategories('IDEAS');
+
+      return `
+        <div class="fixed inset-0 z-40 flex flex-col" style="background: var(--bg-app);">
+          <div class="safe-top border-b flex items-center justify-between px-3 py-2" style="background: var(--bg-surface); border-color: var(--border);">
+            <button onclick="detailIdeaDraft=null; closeModal();" class="p-2">${ICONS.back}</button>
+            <span class="font-semibold text-base">Idea</span>
+            <button onclick="saveDetailIdea()" class="px-3 py-1.5 font-bold text-sm" style="color: var(--accent-ideas);">Save</button>
+          </div>
+          <div class="flex-1 overflow-y-auto p-5 max-w-lg w-full mx-auto space-y-4">
+            <textarea rows="8" oninput="detailIdeaDraft.text = this.value"
+                      class="w-full p-3.5 rounded-2xl border text-scaled-body outline-none"
+                      style="background: var(--bg-surface); border-color: var(--border); color: var(--text-primary);">${escapeHtml(detailIdeaDraft.text)}</textarea>
+            <div class="space-y-1.5">
+              <div class="text-xs font-semibold" style="color: var(--text-secondary);">Category</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${cats.map(c => {
+                  const sel = detailIdeaDraft.categoryId === c.id;
+                  return `
+                    <button onclick="detailIdeaDraft.categoryId=${c.id}; renderModal();"
+                            class="px-3 py-1.5 rounded-full text-xs border flex items-center gap-1.5 ${sel ? 'font-semibold' : ''}"
+                            style="${sel ? `background: color-mix(in srgb, var(--accent-ideas) 15%, transparent); border-color: var(--accent-ideas); color: var(--accent-ideas);` : `background: var(--bg-surface); border-color: var(--border); color: var(--text-secondary);`}">
+                      <span class="w-2 h-2 rounded-full" style="background: ${c.colorHex};"></span>
+                      ${escapeHtml(c.name)}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+            <div class="flex gap-2.5 pt-2">
+              <button onclick="toggleArchiveIdea(${idea.id})" class="flex-1 py-2.5 rounded-xl border text-sm font-semibold" style="border-color: var(--border); color: var(--text-primary);">
+                ${idea.archived ? 'Restore' : 'Archive'}
+              </button>
+              <button onclick="promoteIdeaToTask(${idea.id})" class="flex-[1.3] py-2.5 rounded-xl text-sm font-bold text-white" style="background: var(--accent-tasks);">
+                Promote to Task
+              </button>
+            </div>
+            <div class="text-center pt-1">
+              <button onclick="trashIdea(${idea.id})" class="text-sm font-semibold py-2 px-4" style="color: var(--danger);">Move to Trash</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Commonplace Editor Sheet ---- */
+    let draftCp = null;
+    function initDraftCp(cpId) {
+      const existing = cpId ? db.commonplace.find(c => c.id === cpId) : null;
+      draftCp = existing ? { ...existing, tagIds: [...(existing.tagIds || [])] } : {
+        id: null,
+        text: '',
+        isPoem: false,
+        author: '',
+        source: '',
+        marginalia: '',
+        tagIds: ui.selectedCpCat ? [ui.selectedCpCat] : []
+      };
+    }
+
+    function renderCpEditorSheet() {
+      const cats = getCategories('COMMONPLACE');
+      return `
+        <div class="fixed inset-0 z-40 bg-black/45 flex items-end justify-center">
+          <div class="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl border-t p-5 safe-bottom space-y-3.5 animate-slide-up"
+               style="background: var(--bg-surface); border-color: var(--border);">
+            <h2 class="text-lg font-bold">${draftCp.id ? 'Edit Passage' : 'Add Passage or Poem'}</h2>
+            <textarea rows="5" oninput="draftCp.text = this.value" placeholder="Type or paste passage…"
+                      class="w-full px-3.5 py-3 rounded-xl border font-serif-locus text-base outline-none"
+                      style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);">${escapeHtml(draftCp.text)}</textarea>
+
+            <label class="flex items-center justify-between py-1 cursor-pointer">
+              <span class="text-sm">Poem (preserve exact line breaks)</span>
+              <input type="checkbox" ${draftCp.isPoem ? 'checked' : ''} onchange="draftCp.isPoem = this.checked" class="w-5 h-5 accent-[#B55D4C]" />
+            </label>
+
+            <input type="text" value="${escapeHtml(draftCp.author)}" oninput="draftCp.author = this.value" placeholder="Author"
+                   class="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                   style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+
+            <input type="text" value="${escapeHtml(draftCp.source)}" oninput="draftCp.source = this.value" placeholder="Source / Page"
+                   class="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                   style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+
+            <textarea rows="2" oninput="draftCp.marginalia = this.value" placeholder="Why This Mattered (Marginalia)"
+                      class="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                      style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);">${escapeHtml(draftCp.marginalia)}</textarea>
+
+            <div class="space-y-1.5">
+              <div class="text-xs font-semibold" style="color: var(--text-secondary);">Themes (multi-select)</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${cats.map(c => {
+                  const sel = draftCp.tagIds.includes(c.id);
+                  return `
+                    <button onclick="toggleDraftCpTag(${c.id})"
+                            class="px-3 py-1.5 rounded-full text-xs border flex items-center gap-1.5 ${sel ? 'font-semibold' : ''}"
+                            style="${sel ? `background: color-mix(in srgb, var(--accent-commonplace) 15%, transparent); border-color: var(--accent-commonplace); color: var(--accent-commonplace);` : `background: var(--bg-app); border-color: var(--border); color: var(--text-secondary);`}">
+                      <span class="w-2 h-2 rounded-full" style="background: ${c.colorHex};"></span>
+                      ${escapeHtml(c.name)}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <div class="flex gap-2.5 pt-1">
+              <button onclick="closeModal()" class="flex-1 py-3 rounded-xl border text-sm font-semibold" style="border-color: var(--border); color: var(--text-secondary);">Cancel</button>
+              <button onclick="saveDraftCp()" class="flex-[1.5] py-3 rounded-xl text-sm font-bold text-white" style="background: var(--accent-commonplace);">Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Commonplace Serif Reader Screen ---- */
+    function renderCpReaderScreen(cpId) {
+      const entry = db.commonplace.find(c => c.id === cpId);
+      if (!entry) { closeModal(); return ''; }
+      const tags = (entry.tagIds || []).map(getCategoryById).filter(Boolean);
+
+      return `
+        <div class="fixed inset-0 z-40 flex flex-col" style="background: var(--bg-app);">
+          <div class="safe-top border-b flex items-center justify-between px-3 py-2" style="background: var(--bg-surface); border-color: var(--border);">
+            <button onclick="closeModal()" class="p-2">${ICONS.back}</button>
+            <div class="flex items-center gap-1">
+              <button onclick="cycleFontScale()" class="px-3 py-1.5 font-bold text-sm">Aa</button>
+              <button onclick="openModal('CP_EDITOR', ${entry.id})" class="p-2.5" style="color: var(--text-secondary);">${ICONS.edit}</button>
+              <button onclick="trashCp(${entry.id})" class="p-2.5" style="color: var(--danger);">${ICONS.trash}</button>
+            </div>
+          </div>
+          <div class="flex-1 overflow-y-auto px-6 py-7 max-w-lg w-full mx-auto space-y-5">
+            <div class="font-serif-locus text-scaled-reader ${entry.isPoem ? 'whitespace-pre-wrap' : ''}" style="color: var(--text-primary);">${escapeHtml(entry.text)}</div>
+            <div class="font-serif-locus italic text-base" style="color: var(--text-secondary);">
+              — ${escapeHtml(entry.author || 'Unknown')}${entry.source ? `, ${escapeHtml(entry.source)}` : ''}
+            </div>
+            ${tags.length ? `
+              <div class="flex flex-wrap gap-2">
+                ${tags.map(t => `<span class="px-3 py-1 rounded-full text-xs" style="background: var(--bg-surface-alt); color: var(--text-secondary);">${escapeHtml(t.name)}</span>`).join('')}
+              </div>
+            ` : ''}
+            ${entry.marginalia ? `
+              <div class="p-4 rounded-2xl border space-y-1.5" style="background: var(--bg-surface); border-color: var(--border);">
+                <div class="text-[11px] font-bold tracking-wider uppercase" style="color: var(--accent-commonplace);">WHY THIS MATTERED</div>
+                <div class="text-scaled-body whitespace-pre-wrap" style="color: var(--text-secondary);">${escapeHtml(entry.marginalia)}</div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Week Block Focus Sheet ---- */
+    function renderBlockFocusSheet(span) {
+      const cat = getCategoryById(span.categoryId);
+      if (!cat) { closeModal(); return ''; }
+      const weekStart = span.weekStartEpochDay;
+      const weekEnd = weekStart + 6;
+      const currentTargetMon = targetWeekMondayEpoch();
+      const dueTasks = db.tasks.filter(t =>
+        !t.completed && t.categoryId === cat.id && t.dueDateEpochDay != null &&
+        (weekStart === currentTargetMon ? t.dueDateEpochDay <= weekEnd : (t.dueDateEpochDay >= weekStart && t.dueDateEpochDay <= weekEnd))
+      );
+      const dur = span.endHour - span.startHour + 1;
+      const dayLabel = epochDayToDate(weekStart + span.dayOfWeek - 1).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+      return `
+        <div onclick="if(event.target===this) closeModal()" class="fixed inset-0 z-40 bg-black/45 flex items-end justify-center">
+          <div class="w-full max-w-lg max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t p-5 safe-bottom space-y-4 animate-slide-up"
+               style="background: var(--bg-surface); border-color: var(--border);">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                <span class="w-3.5 h-3.5 rounded-full" style="background: ${cat.colorHex};"></span>
+                <div>
+                  <h3 class="text-lg font-bold leading-tight">${escapeHtml(cat.name)}</h3>
+                  <div class="text-xs" style="color: var(--text-secondary);">${dayLabel} · ${formatHourClock(span.startHour)} – ${formatHourClock(span.endHour + 1)} (${dur}h)</div>
+                </div>
+              </div>
+              <button onclick="closeModal()" class="text-sm font-semibold px-2.5 py-1" style="color: var(--text-muted);">Done</button>
+            </div>
+
+            <div class="flex gap-2">
+              <input id="block-note-input" type="text" value="${escapeHtml(span.note)}" placeholder="Optional focus note for this block…"
+                     class="flex-1 px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+                     style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+              <button onclick="saveBlockFocusNote()" class="px-4 py-2.5 rounded-xl text-xs font-bold text-white" style="background: ${cat.colorHex};">Save</button>
+            </div>
+
+            <div class="space-y-2 pt-1">
+              <div class="text-[11px] font-bold tracking-wider uppercase" style="color: var(--text-muted);">DUE THIS WEEK (${dueTasks.length})</div>
+              ${dueTasks.length === 0 ? `
+                <div class="p-4 rounded-xl text-sm" style="background: var(--bg-surface-alt); color: var(--text-muted);">No tasks due this week in ${escapeHtml(cat.name)}.</div>
+              ` : `
+                <div class="rounded-xl border divide-y overflow-hidden" style="background: var(--bg-app); border-color: var(--border);">
+                  ${dueTasks.map(t => {
+                    const due = formatDueDate(t.dueDateEpochDay);
+                    return `
+                      <div class="flex items-center gap-3 px-3.5 py-3" style="border-color: var(--border);">
+                        <button onclick="toggleTaskById(${t.id})" class="w-5 h-5 rounded-full border-2 shrink-0" style="border-color: ${cat.colorHex};"></button>
+                        <div onclick="openModal('TASK_EDITOR', ${t.id})" class="flex-1 text-sm font-medium truncate cursor-pointer">${escapeHtml(t.title)}</div>
+                        ${due ? `<span class="text-xs ${due.overdue ? 'font-semibold' : ''}" style="color: ${due.overdue ? 'var(--danger)' : 'var(--text-muted)'};">${due.label}</span>` : ''}
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Global Search Screen ---- */
+    let searchQuery = '';
+    function renderSearchScreen() {
+      const q = searchQuery.trim().toLowerCase();
+      const tasks = q ? db.tasks.filter(t => t.title.toLowerCase().includes(q) || (t.notes || '').toLowerCase().includes(q)) : [];
+      const ideas = q ? db.ideas.filter(i => !i.deletedAt && i.text.toLowerCase().includes(q)) : [];
+      const cps = q ? db.commonplace.filter(c => !c.deletedAt && (c.text.toLowerCase().includes(q) || (c.author || '').toLowerCase().includes(q) || (c.source || '').toLowerCase().includes(q) || (c.marginalia || '').toLowerCase().includes(q))) : [];
+
+      return `
+        <div class="fixed inset-0 z-40 flex flex-col" style="background: var(--bg-app);">
+          <div class="safe-top border-b flex items-center gap-2 px-3 py-2" style="background: var(--bg-surface); border-color: var(--border);">
+            <button onclick="searchQuery=''; closeModal();" class="p-2">${ICONS.back}</button>
+            <input id="global-search-input" type="search" value="${escapeHtml(searchQuery)}"
+                   oninput="searchQuery = this.value; renderModal(); document.getElementById('global-search-input')?.focus();"
+                   placeholder="Search tasks, ideas, commonplace…"
+                   class="flex-1 px-3 py-2 rounded-xl border text-sm outline-none"
+                   style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+          </div>
+          <div class="flex-1 overflow-y-auto p-5 max-w-lg w-full mx-auto space-y-4">
+            ${!q ? `<div class="text-sm" style="color: var(--text-muted);">Type to search across all modules.</div>` :
+              (!tasks.length && !ideas.length && !cps.length) ? `<div class="text-sm" style="color: var(--text-muted);">No matches for "${escapeHtml(searchQuery)}".</div>` : `
+                ${tasks.length ? `
+                  <div class="space-y-1.5">
+                    <div class="text-[11px] font-bold" style="color: var(--text-muted);">TASKS (${tasks.length})</div>
+                    ${tasks.map(t => `<div onclick="ui.tab='TASKS'; openModal('TASK_EDITOR', ${t.id});" class="p-3.5 rounded-xl border text-sm cursor-pointer" style="background: var(--bg-surface); border-color: var(--border);">${escapeHtml(t.title)}</div>`).join('')}
+                  </div>
+                ` : ''}
+                ${ideas.length ? `
+                  <div class="space-y-1.5">
+                    <div class="text-[11px] font-bold" style="color: var(--text-muted);">IDEAS (${ideas.length})</div>
+                    ${ideas.map(i => `<div onclick="ui.tab='IDEAS'; openModal('IDEA_DETAIL', ${i.id});" class="p-3.5 rounded-xl border text-sm line-clamp-2 cursor-pointer" style="background: var(--bg-surface); border-color: var(--border);">${escapeHtml(i.text)}</div>`).join('')}
+                  </div>
+                ` : ''}
+                ${cps.length ? `
+                  <div class="space-y-1.5">
+                    <div class="text-[11px] font-bold" style="color: var(--text-muted);">COMMONPLACE (${cps.length})</div>
+                    ${cps.map(c => `<div onclick="ui.tab='COMMONPLACE'; openModal('CP_READER', ${c.id});" class="p-3.5 rounded-xl border cursor-pointer" style="background: var(--bg-surface); border-color: var(--border);"><div class="font-serif-locus text-sm line-clamp-2">${escapeHtml(c.text)}</div><div class="font-serif-locus italic text-xs mt-1" style="color: var(--text-secondary);">— ${escapeHtml(c.author || 'Unknown')}</div></div>`).join('')}
+                  </div>
+                ` : ''}
+              `}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Settings & Category Manager Screen ---- */
+    let newCatDraft = { name: '', colorHex: CURATED_PALETTE[0][1], shoppingMode: false, weeklyTargetHours: 0 };
+
+    function renderSettingsScreen() {
+      const modCats = getCategories(ui.settingsModule);
+      const trashedCount = db.ideas.filter(i => !!i.deletedAt).length + db.commonplace.filter(c => !!c.deletedAt).length;
+      const lastBackup = db.prefs.lastBackupEpochMs ? `Last export: ${formatTimestamp(db.prefs.lastBackupEpochMs)}` : 'All data is stored privately on this iPhone';
+
+      return `
+        <div class="fixed inset-0 z-40 flex flex-col" style="background: var(--bg-app);">
+          <div class="safe-top border-b flex items-center gap-2 px-3 py-2" style="background: var(--bg-surface); border-color: var(--border);">
+            <button onclick="closeModal()" class="p-2">${ICONS.back}</button>
+            <span class="font-bold text-base">Settings & Categories</span>
+          </div>
+          <div class="flex-1 overflow-y-auto p-5 max-w-lg w-full mx-auto space-y-5 safe-bottom">
+
+            <!-- Appearance -->
+            <div class="p-4 rounded-2xl border space-y-3.5" style="background: var(--bg-surface); border-color: var(--border);">
+              <div class="font-bold text-sm">Appearance</div>
+              <label class="flex items-center justify-between cursor-pointer">
+                <span class="text-sm">Dark Mode (Soft OLED)</span>
+                <input type="checkbox" ${db.prefs.darkMode ? 'checked' : ''} onchange="setDarkMode(this.checked)" class="w-5 h-5 accent-[#5A7D6C]" />
+              </label>
+              <div class="space-y-2">
+                <div class="flex justify-between text-sm">
+                  <span>Text Size</span>
+                  <span class="text-xs" style="color: var(--text-muted);">${(FONT_SCALES.find(f => f.key === db.prefs.fontScale) || FONT_SCALES[1]).label}</span>
+                </div>
+                <div class="grid grid-cols-4 gap-2">
+                  ${FONT_SCALES.map(f => {
+                    const sel = db.prefs.fontScale === f.key;
+                    return `
+                      <button onclick="setFontScale('${f.key}')" class="py-2 rounded-xl border text-sm ${sel ? 'font-bold' : 'font-medium'}"
+                              style="${sel ? `background: color-mix(in srgb, var(--accent-tasks) 16%, transparent); border-color: var(--accent-tasks); color: var(--accent-tasks);` : `background: var(--bg-surface-alt); border-color: var(--border); color: var(--text-secondary);`}">
+                        ${f.short}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+
+            <!-- Backups & Restore -->
+            <div class="p-4 rounded-2xl border space-y-3" style="background: var(--bg-surface); border-color: var(--border);">
+              <div class="font-bold text-sm">Backups & Restore</div>
+              <div class="text-xs" style="color: var(--text-muted);">${lastBackup}</div>
+              <div class="grid grid-cols-2 gap-2">
+                <button onclick="exportJsonBackup()" class="py-2.5 rounded-xl border text-xs font-semibold" style="border-color: var(--border);">Export JSON</button>
+                <button onclick="exportMarkdownBackup()" class="py-2.5 rounded-xl border text-xs font-semibold" style="border-color: var(--border);">Export .md</button>
+              </div>
+              <button onclick="document.getElementById('restore-file-input').click()" class="w-full py-2.5 rounded-xl border text-xs font-semibold" style="border-color: var(--border);">
+                Restore from locus-backup.json
+              </button>
+              <button onclick="openModal('TRASH')" class="w-full py-2.5 rounded-xl border text-xs font-semibold" style="border-color: var(--border); color: var(--text-secondary);">
+                ${trashedCount > 0 ? `Trash (${trashedCount} deleted items)` : 'Trash (Empty)'}
+              </button>
+            </div>
+
+            <!-- Category Manager -->
+            <div class="p-4 rounded-2xl border space-y-3" style="background: var(--bg-surface); border-color: var(--border);">
+              <div class="font-bold text-sm">Customizable Categories</div>
+              <div class="grid grid-cols-3 gap-1.5">
+                ${[['TASKS', 'Tasks', 'var(--accent-tasks)'], ['IDEAS', 'Ideas', 'var(--accent-ideas)'], ['COMMONPLACE', 'Common.', 'var(--accent-commonplace)']].map(([mod, lbl, col]) => {
+                  const sel = ui.settingsModule === mod;
+                  return `
+                    <button onclick="ui.settingsModule='${mod}'; renderModal();" class="py-2 rounded-xl border text-xs ${sel ? 'font-bold' : 'font-medium'}"
+                            style="${sel ? `background: color-mix(in srgb, ${col} 15%, transparent); border-color: ${col}; color: ${col};` : `background: var(--bg-surface-alt); border-color: var(--border); color: var(--text-secondary);`}">
+                      ${lbl}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+
+              <div class="space-y-2">
+                ${modCats.map((cat, idx) => `
+                  <div class="flex items-center gap-2 px-3 py-2.5 rounded-xl" style="background: var(--bg-surface-alt);">
+                    <div onclick="openModal('EDIT_CAT', ${cat.id})" class="flex-1 flex items-center gap-2.5 cursor-pointer min-w-0">
+                      <span class="w-4 h-4 rounded-full shrink-0 border" style="background: ${cat.colorHex}; border-color: var(--border);"></span>
+                      <span class="text-sm truncate">${escapeHtml(cat.name)}</span>
+                      ${cat.module === 'TASKS' && !cat.shoppingMode && cat.weeklyTargetHours > 0 ? `<span class="text-[11px] font-semibold px-1.5 py-0.5 rounded-full" style="background: color-mix(in srgb, var(--accent-week) 15%, transparent); color: var(--accent-week);">${cat.weeklyTargetHours}h</span>` : ''}
+                    </div>
+                    ${cat.module === 'TASKS' ? `
+                      <button onclick="toggleCatShopping(${cat.id})" class="text-[11px] font-semibold px-2 py-1 rounded-full"
+                              style="background: ${cat.shoppingMode ? 'color-mix(in srgb, var(--accent-tasks) 15%, transparent)' : 'var(--bg-surface)'}; color: ${cat.shoppingMode ? 'var(--accent-tasks)' : 'var(--text-muted)'};">
+                        ${cat.shoppingMode ? 'Shopping' : 'Standard'}
+                      </button>
+                    ` : ''}
+                    ${idx > 0 ? `<button onclick="moveCat(${cat.id}, -1)" class="px-1 text-sm" style="color: var(--text-secondary);">↑</button>` : ''}
+                    ${idx < modCats.length - 1 ? `<button onclick="moveCat(${cat.id}, 1)" class="px-1 text-sm" style="color: var(--text-secondary);">↓</button>` : ''}
+                    ${modCats.length > 1 ? `<button onclick="deleteCat(${cat.id})" class="px-1 text-sm font-bold" style="color: var(--danger);">✕</button>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+
+              <div class="pt-2 border-t space-y-3" style="border-color: var(--border);">
+                <input type="text" value="${escapeHtml(newCatDraft.name)}" oninput="newCatDraft.name = this.value" placeholder="New category name…"
+                       class="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
+                       style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+
+                <div class="flex flex-wrap items-center gap-2">
+                  ${CURATED_PALETTE.map(([, hex]) => `
+                    <button onclick="newCatDraft.colorHex='${hex}'; renderModal();" class="w-6 h-6 rounded-full"
+                            style="background: ${hex}; ${newCatDraft.colorHex.toLowerCase() === hex.toLowerCase() ? 'outline: 2.5px solid var(--text-primary); outline-offset: 1px;' : ''}"></button>
+                  `).join('')}
+                  <label class="text-xs font-semibold flex items-center gap-1.5 ml-1 cursor-pointer" style="color: var(--text-secondary);">
+                    <input type="color" value="${newCatDraft.colorHex}" onchange="newCatDraft.colorHex=this.value; renderModal();" class="w-6 h-6 rounded-full border-0 bg-transparent cursor-pointer" />
+                    Custom
+                  </label>
+                </div>
+
+                ${ui.settingsModule === 'TASKS' ? `
+                  <label class="flex items-center justify-between text-sm cursor-pointer">
+                    <span>Shopping List Mode</span>
+                    <input type="checkbox" ${newCatDraft.shoppingMode ? 'checked' : ''} onchange="newCatDraft.shoppingMode=this.checked; renderModal();" class="w-5 h-5 accent-[#5A7D6C]" />
+                  </label>
+                ` : ''}
+
+                <button onclick="addNewCategory()" class="w-full py-2.5 rounded-xl text-sm font-bold text-white" style="background: ${accentVarForTab(ui.settingsModule)};">
+                  Add Category
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Edit Category Modal ---- */
+    let editCatDraft = null;
+    function renderEditCategoryModal(catId) {
+      const cat = getCategoryById(catId);
+      if (!cat) { openModal('SETTINGS'); return ''; }
+      if (!editCatDraft || editCatDraft.id !== catId) editCatDraft = { ...cat };
+
+      return `
+        <div class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-5">
+          <div class="w-full max-w-sm rounded-2xl border p-5 space-y-4 animate-slide-up max-h-[85dvh] overflow-y-auto"
+               style="background: var(--bg-surface); border-color: var(--border);">
+            <h3 class="text-base font-bold">Edit Category</h3>
+            <input type="text" value="${escapeHtml(editCatDraft.name)}" oninput="editCatDraft.name = this.value"
+                   class="w-full px-3 py-2.5 rounded-xl border text-sm outline-none"
+                   style="background: var(--bg-app); border-color: var(--border); color: var(--text-primary);" />
+
+            <div class="flex items-center justify-between px-3 py-2 rounded-xl" style="background: ${editCatDraft.colorHex}; color: #fff;">
+              <span class="text-xs font-bold truncate">${escapeHtml(editCatDraft.name || 'Preview')}</span>
+              <span class="text-[11px] opacity-90">${editCatDraft.colorHex.toUpperCase()}</span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              ${CURATED_PALETTE.map(([, hex]) => `
+                <button onclick="editCatDraft.colorHex='${hex}'; renderModal();" class="w-6 h-6 rounded-full"
+                        style="background: ${hex}; ${editCatDraft.colorHex.toLowerCase() === hex.toLowerCase() ? 'outline: 2.5px solid var(--text-primary); outline-offset: 1px;' : ''}"></button>
+              `).join('')}
+              <label class="text-xs font-semibold flex items-center gap-1.5 cursor-pointer" style="color: var(--text-secondary);">
+                <input type="color" value="${editCatDraft.colorHex}" onchange="editCatDraft.colorHex=this.value; renderModal();" class="w-6 h-6 border-0 bg-transparent cursor-pointer" />
+                Custom
+              </label>
+            </div>
+
+            ${editCatDraft.module === 'TASKS' ? `
+              <label class="flex items-center justify-between text-sm cursor-pointer">
+                <span>Shopping List Mode</span>
+                <input type="checkbox" ${editCatDraft.shoppingMode ? 'checked' : ''} onchange="editCatDraft.shoppingMode=this.checked; renderModal();" class="w-5 h-5 accent-[#5A7D6C]" />
+              </label>
+              ${!editCatDraft.shoppingMode ? `
+                <div class="flex items-center justify-between px-3 py-2 rounded-xl border" style="background: var(--bg-surface-alt); border-color: var(--border);">
+                  <span class="text-xs font-medium">Weekly Target Hours</span>
+                  <div class="flex items-center gap-2">
+                    <button onclick="editCatDraft.weeklyTargetHours = Math.max(0, (editCatDraft.weeklyTargetHours||0)-1); renderModal();" class="w-7 h-7 rounded-full border font-bold" style="background: var(--bg-surface); border-color: var(--border);">−</button>
+                    <span class="text-xs font-bold w-8 text-center" style="color: var(--accent-week);">${editCatDraft.weeklyTargetHours ? `${editCatDraft.weeklyTargetHours}h` : 'Off'}</span>
+                    <button onclick="editCatDraft.weeklyTargetHours = Math.min(54, (editCatDraft.weeklyTargetHours||0)+1); renderModal();" class="w-7 h-7 rounded-full border font-bold" style="background: var(--bg-surface); border-color: var(--border);">+</button>
+                  </div>
+                </div>
+              ` : ''}
+            ` : ''}
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button onclick="editCatDraft=null; openModal('SETTINGS');" class="px-4 py-2 rounded-xl text-sm font-medium" style="color: var(--text-secondary);">Cancel</button>
+              <button onclick="saveEditedCategory()" class="px-4 py-2 rounded-xl text-sm font-bold text-white" style="background: var(--accent-tasks);">Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Trash Screen ---- */
+    function renderTrashScreen() {
+      const ideas = db.ideas.filter(i => !!i.deletedAt);
+      const cps = db.commonplace.filter(c => !!c.deletedAt);
+      const isEmpty = ideas.length === 0 && cps.length === 0;
+
+      return `
+        <div class="fixed inset-0 z-40 flex flex-col" style="background: var(--bg-app);">
+          <div class="safe-top border-b flex items-center justify-between px-3 py-2" style="background: var(--bg-surface); border-color: var(--border);">
+            <div class="flex items-center gap-2">
+              <button onclick="closeModal()" class="p-2">${ICONS.back}</button>
+              <span class="font-bold text-base">Trash</span>
+            </div>
+            ${!isEmpty ? `<button onclick="openModal('CONFIRM_EMPTY_TRASH')" class="px-3 py-1.5 text-sm font-semibold" style="color: var(--danger);">Empty</button>` : ''}
+          </div>
+          <div class="flex-1 overflow-y-auto p-5 max-w-lg w-full mx-auto space-y-4">
+            ${isEmpty ? `<div class="py-16 text-center text-sm" style="color: var(--text-muted);">Trash is empty.</div>` : `
+              ${ideas.length ? `
+                <div class="space-y-2">
+                  <div class="text-[11px] font-bold" style="color: var(--text-muted);">IDEAS (${ideas.length})</div>
+                  ${ideas.map(i => `
+                    <div class="p-3.5 rounded-2xl border space-y-2.5" style="background: var(--bg-surface); border-color: var(--border);">
+                      <div class="text-sm line-clamp-3">${escapeHtml(i.text)}</div>
+                      <div class="flex gap-2">
+                        <button onclick="restoreTrashedIdea(${i.id})" class="flex-1 py-2 rounded-xl border text-xs font-semibold" style="border-color: var(--border); color: var(--accent-ideas);">Restore</button>
+                        <button onclick="deleteIdeaForever(${i.id})" class="flex-1 py-2 rounded-xl border text-xs font-semibold" style="border-color: var(--danger); color: var(--danger);">Delete Forever</button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+              ${cps.length ? `
+                <div class="space-y-2">
+                  <div class="text-[11px] font-bold" style="color: var(--text-muted);">COMMONPLACE (${cps.length})</div>
+                  ${cps.map(c => `
+                    <div class="p-3.5 rounded-2xl border space-y-2" style="background: var(--bg-surface); border-color: var(--border);">
+                      <div class="font-serif-locus text-sm line-clamp-3">${escapeHtml(c.text)}</div>
+                      <div class="font-serif-locus italic text-xs" style="color: var(--text-secondary);">— ${escapeHtml(c.author || 'Unknown')}</div>
+                      <div class="flex gap-2 pt-1">
+                        <button onclick="restoreTrashedCp(${c.id})" class="flex-1 py-2 rounded-xl border text-xs font-semibold" style="border-color: var(--border); color: var(--accent-commonplace);">Restore</button>
+                        <button onclick="deleteCpForever(${c.id})" class="flex-1 py-2 rounded-xl border text-xs font-semibold" style="border-color: var(--danger); color: var(--danger);">Delete Forever</button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    /* =========================================================================
+       11. GLOBAL INTERACTION HANDLERS
+       ========================================================================= */
+    window.switchTab = (tab) => { ui.tab = tab; render(); };
+    window.selectCategory = (catId) => {
+      if (ui.tab === 'TASKS') ui.selectedTaskCat = catId;
+      else if (ui.tab === 'IDEAS') ui.selectedIdeaCat = catId;
+      else if (ui.tab === 'COMMONPLACE') ui.selectedCpCat = catId;
+      render();
+    };
+    window.dismissInstallBanner = () => { db.prefs.dismissedInstallBanner = true; saveData(); render(); };
+    window.openModal = (type, payload = null) => {
+      if (type === 'TASK_EDITOR') initDraftTask(payload);
+      if (type === 'IDEA_CAPTURE') initDraftIdea(payload || {});
+      if (type === 'CP_EDITOR') initDraftCp(payload);
+      if (type === 'SETTINGS') ui.settingsModule = ui.tab === 'WEEK' ? 'TASKS' : ui.tab;
+      ui.modal = { type, payload };
+      renderModal();
+      if (type === 'SEARCH') setTimeout(() => document.getElementById('global-search-input')?.focus(), 50);
+    };
+    window.closeModal = () => { stopDictation(); ui.modal = null; renderModal(); };
+
+    // Tasks actions
+    window.toggleTaskById = (id) => toggleTask(id);
+    window.toggleCompletedSection = () => { ui.completedExpanded = !ui.completedExpanded; render(); };
+    window.uncheckCompleted = () => {
+      db.tasks.forEach(t => {
+        if (t.completed && (ui.selectedTaskCat === null || t.categoryId === ui.selectedTaskCat)) t.completed = false;
+      });
+      saveData(); render(); showToast('Items unchecked for next trip');
+    };
+    window.clearCompleted = () => {
+      db.tasks = db.tasks.filter(t => !(t.completed && (ui.selectedTaskCat === null || t.categoryId === ui.selectedTaskCat)));
+      saveData(); render(); showToast('Completed items cleared');
+    };
+    window.saveDraftTask = (keepOpen) => {
+      const title = (draftTask.title || '').trim();
+      if (!title) return;
+      const cat = getCategoryById(draftTask.categoryId);
+      const isShop = cat?.shoppingMode === true;
+      const clean = {
+        ...draftTask,
+        title,
+        dueDateEpochDay: isShop ? null : draftTask.dueDateEpochDay,
+        recurrence: isShop ? 'NONE' : draftTask.recurrence,
+        recurrenceInterval: isShop ? 1 : (draftTask.recurrenceInterval || 1),
+        notes: (draftTask.notes || '').trim()
+      };
+      if (clean.id) {
+        const idx = db.tasks.findIndex(t => t.id === clean.id);
+        if (idx !== -1) db.tasks[idx] = clean;
+      } else {
+        clean.id = nextId();
+        clean.createdAt = Date.now();
+        db.tasks.push(clean);
+      }
+      saveData();
+      if (keepOpen) {
+        draftTask.title = '';
+        render();
+        setTimeout(() => document.getElementById('task-title-input')?.focus(), 30);
+      } else {
+        closeModal();
+        render();
+      }
+    };
+    window.deleteDraftTask = () => {
+      if (!draftTask?.id) return;
+      db.tasks = db.tasks.filter(t => t.id !== draftTask.id);
+      saveData(); closeModal(); render(); showToast('Task deleted');
+    };
+
+    // Week actions
+    window.shiftWeek = (days) => { ui.weekMonday += days; ui.weekManualEdit = false; render(); };
+    window.startWeekEdit = () => { ui.weekManualEdit = true; render(); };
+    window.finishWeekEdit = () => {
+      ui.weekManualEdit = false;
+      if (!db.plannedWeeks.some(p => p.weekStartEpochDay === ui.weekMonday)) {
+        db.plannedWeeks.push({ weekStartEpochDay: ui.weekMonday, confirmedAt: Date.now() });
+        saveData();
+      }
+      render();
+    };
+    window.confirmWeek = () => {
+      ui.weekManualEdit = false;
+      if (!db.plannedWeeks.some(p => p.weekStartEpochDay === ui.weekMonday)) {
+        db.plannedWeeks.push({ weekStartEpochDay: ui.weekMonday, confirmedAt: Date.now() });
+      }
+      saveData(); render(); showToast('Week schedule confirmed');
+    };
+    window.selectBrush = (catId) => { ui.selectedBrushCatId = catId; render(); };
+    window.copyPrevWeek = () => {
+      const prev = db.weeklyBlocks.filter(b => b.weekStartEpochDay === ui.weekMonday - 7);
+      if (!prev.length) { showToast('No blocks in previous week'); return; }
+      db.weeklyBlocks = db.weeklyBlocks.filter(b => b.weekStartEpochDay !== ui.weekMonday);
+      prev.forEach(b => db.weeklyBlocks.push({ ...b, weekStartEpochDay: ui.weekMonday }));
+      saveData(); render(); showToast('Copied previous week');
+    };
+    window.confirmClearWeekNow = () => {
+      db.weeklyBlocks = db.weeklyBlocks.filter(b => b.weekStartEpochDay !== ui.weekMonday);
+      saveData(); closeModal(); render(); showToast('Week cleared');
+    };
+    window.handleWeekCellTap = (day, hour, isEditMode) => {
+      const mon = ui.weekMonday;
+      const idx = db.weeklyBlocks.findIndex(b => b.weekStartEpochDay === mon && b.dayOfWeek === day && b.hour === hour);
+      if (isEditMode) {
+        if (ui.selectedBrushCatId === null) {
+          if (idx !== -1) db.weeklyBlocks.splice(idx, 1);
+        } else if (idx !== -1 && db.weeklyBlocks[idx].categoryId === ui.selectedBrushCatId) {
+          db.weeklyBlocks.splice(idx, 1);
+        } else if (idx !== -1) {
+          db.weeklyBlocks[idx].categoryId = ui.selectedBrushCatId;
+        } else {
+          db.weeklyBlocks.push({ weekStartEpochDay: mon, dayOfWeek: day, hour, categoryId: ui.selectedBrushCatId, note: '' });
+        }
+        saveData(); render();
+      } else if (idx !== -1) {
+        const blk = db.weeklyBlocks[idx];
+        let startH = hour, endH = hour;
+        while (startH > 8 && db.weeklyBlocks.some(b => b.weekStartEpochDay === mon && b.dayOfWeek === day && b.hour === startH - 1 && b.categoryId === blk.categoryId)) startH--;
+        while (endH < 16 && db.weeklyBlocks.some(b => b.weekStartEpochDay === mon && b.dayOfWeek === day && b.hour === endH + 1 && b.categoryId === blk.categoryId)) endH++;
+        const notes = [];
+        for (let h = startH; h <= endH; h++) {
+          const b = db.weeklyBlocks.find(x => x.weekStartEpochDay === mon && x.dayOfWeek === day && x.hour === h);
+          if (b?.note) notes.push(b.note);
+        }
+        openModal('BLOCK_FOCUS', {
+          weekStartEpochDay: mon,
+          dayOfWeek: day,
+          categoryId: blk.categoryId,
+          startHour: startH,
+          endHour: endH,
+          note: [...new Set(notes)].join(' · ')
+        });
+      }
+    };
+    window.saveBlockFocusNote = () => {
+      const span = ui.modal?.payload;
+      if (!span) return;
+      const val = (document.getElementById('block-note-input')?.value || '').trim();
+      for (let h = span.startHour; h <= span.endHour; h++) {
+        const b = db.weeklyBlocks.find(x => x.weekStartEpochDay === span.weekStartEpochDay && x.dayOfWeek === span.dayOfWeek && x.hour === h);
+        if (b) b.note = h === span.startHour ? val : '';
+      }
+      span.note = val;
+      saveData(); render(); showToast('Focus note saved');
+    };
+
+    // Ideas & Dictation actions
+    window.toggleDictation = () => {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) { showToast('Voice dictation is not supported in this browser'); return; }
+      if (ui.isDictating) { stopDictation(); renderModal(); return; }
+      try {
+        const rec = new SpeechRec();
+        rec.lang = 'en-US';
+        rec.continuous = true;
+        rec.interimResults = false;
+        rec.onresult = (e) => {
+          let added = '';
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            if (e.results[i].isFinal) added += e.results[i][0].transcript + ' ';
+          }
+          if (added.trim()) {
+            draftIdea.text = (draftIdea.text ? draftIdea.text.trim() + ' ' : '') + added.trim();
+            const el = document.getElementById('idea-text-input');
+            if (el) el.value = draftIdea.text;
+          }
+        };
+        rec.onerror = () => { ui.isDictating = false; renderModal(); };
+        rec.onend = () => { ui.isDictating = false; renderModal(); };
+        ui.recognition = rec;
+        ui.isDictating = true;
+        rec.start();
+        renderModal();
+      } catch {
+        ui.isDictating = false;
+        showToast('Could not start microphone');
+      }
+    };
+    function stopDictation() {
+      if (ui.recognition) {
+        try { ui.recognition.stop(); } catch {}
+        ui.recognition = null;
+      }
+      ui.isDictating = false;
+    }
+    window.saveDraftIdea = () => {
+      stopDictation();
+      const text = (draftIdea?.text || '').trim();
+      if (!text) return;
+      db.ideas.push({
+        id: nextId(),
+        text,
+        categoryId: draftIdea.categoryId,
+        archived: false,
+        createdAt: Date.now(),
+        deletedAt: null
+      });
+      saveData(); closeModal(); render();
+    };
+    window.saveDetailIdea = () => {
+      if (!detailIdeaDraft) return;
+      const idx = db.ideas.findIndex(i => i.id === detailIdeaDraft.id);
+      if (idx !== -1) db.ideas[idx] = { ...detailIdeaDraft, text: detailIdeaDraft.text.trim() };
+      detailIdeaDraft = null;
+      saveData(); closeModal(); render();
+    };
+    window.toggleArchivedIdeas = () => { ui.showArchivedIdeas = !ui.showArchivedIdeas; render(); };
+    window.toggleArchiveIdea = (id) => {
+      const i = db.ideas.find(x => x.id === id);
+      if (!i) return;
+      i.archived = !i.archived;
+      detailIdeaDraft = null;
+      saveData(); closeModal(); render();
+      showToast(i.archived ? 'Idea archived' : 'Idea restored');
+    };
+    window.promoteIdeaToTask = (id) => {
+      const i = db.ideas.find(x => x.id === id);
+      if (!i) return;
+      const firstTaskCat = getCategories('TASKS')[0]?.id ?? null;
+      const firstLine = (i.text.split('\n')[0] || 'New Task').slice(0, 80);
+      db.tasks.push({
+        id: nextId(),
+        title: firstLine,
+        categoryId: firstTaskCat,
+        dueDateEpochDay: localDateToEpochDay(),
+        recurrence: 'NONE',
+        recurrenceInterval: 1,
+        completed: false,
+        notes: i.text,
+        createdAt: Date.now()
+      });
+      detailIdeaDraft = null;
+      saveData(); closeModal(); render();
+      showToast('Promoted to Tasks');
+    };
+    window.trashIdea = (id) => {
+      const i = db.ideas.find(x => x.id === id);
+      if (!i) return;
+      i.deletedAt = Date.now();
+      detailIdeaDraft = null;
+      saveData(); closeModal(); render();
+      showToast('Idea moved to Trash', () => { i.deletedAt = null; });
+    };
+
+    // Commonplace actions
+    window.openRandomPassage = () => {
+      const active = db.commonplace.filter(c => !c.deletedAt);
+      if (!active.length) return;
+      const pick = active[Math.floor(Math.random() * active.length)];
+      openModal('CP_READER', pick.id);
+    };
+    window.toggleDraftCpTag = (catId) => {
+      if (draftCp.tagIds.includes(catId)) draftCp.tagIds = draftCp.tagIds.filter(id => id !== catId);
+      else draftCp.tagIds.push(catId);
+      renderModal();
+    };
+    window.saveDraftCp = () => {
+      const text = (draftCp?.text || '').trim();
+      if (!text) return;
+      const entry = {
+        ...draftCp,
+        text,
+        author: (draftCp.author || '').trim() || 'Unknown',
+        source: (draftCp.source || '').trim(),
+        marginalia: (draftCp.marginalia || '').trim()
+      };
+      if (entry.id) {
+        const idx = db.commonplace.findIndex(c => c.id === entry.id);
+        if (idx !== -1) db.commonplace[idx] = entry;
+      } else {
+        entry.id = nextId();
+        entry.createdAt = Date.now();
+        entry.deletedAt = null;
+        db.commonplace.push(entry);
+      }
+      saveData(); closeModal(); render();
+    };
+    window.trashCp = (id) => {
+      const c = db.commonplace.find(x => x.id === id);
+      if (!c) return;
+      c.deletedAt = Date.now();
+      saveData(); closeModal(); render();
+      showToast('Passage moved to Trash', () => { c.deletedAt = null; });
+    };
+
+    // Trash actions
+    window.restoreTrashedIdea = (id) => {
+      const i = db.ideas.find(x => x.id === id);
+      if (i) { i.deletedAt = null; saveData(); render(); showToast('Idea restored'); }
+    };
+    window.deleteIdeaForever = (id) => {
+      db.ideas = db.ideas.filter(x => x.id !== id);
+      saveData(); render(); showToast('Idea deleted forever');
+    };
+    window.restoreTrashedCp = (id) => {
+      const c = db.commonplace.find(x => x.id === id);
+      if (c) { c.deletedAt = null; saveData(); render(); showToast('Passage restored'); }
+    };
+    window.deleteCpForever = (id) => {
+      db.commonplace = db.commonplace.filter(x => x.id !== id);
+      saveData(); render(); showToast('Passage deleted forever');
+    };
+    window.confirmEmptyTrashNow = () => {
+      db.ideas = db.ideas.filter(i => !i.deletedAt);
+      db.commonplace = db.commonplace.filter(c => !c.deletedAt);
+      saveData(); closeModal(); render(); showToast('Trash emptied');
+    };
+
+    // Settings & Category Manager actions
+    window.setDarkMode = (enabled) => { db.prefs.darkMode = enabled; saveData(); render(); };
+    window.setFontScale = (key) => { db.prefs.fontScale = key; saveData(); render(); };
+    window.cycleFontScale = () => {
+      const idx = FONT_SCALES.findIndex(f => f.key === db.prefs.fontScale);
+      const next = FONT_SCALES[(idx + 1) % FONT_SCALES.length];
+      db.prefs.fontScale = next.key;
+      saveData(); render(); showToast(`Text size: ${next.label}`);
+    };
+    window.exportJsonBackup = () => {
+      db.prefs.lastBackupEpochMs = Date.now();
+      saveData();
+      downloadFile('locus-backup.json', buildJsonBackup(), 'application/json');
+      render();
+      showToast('Exported locus-backup.json');
+    };
+    window.exportMarkdownBackup = () => {
+      db.prefs.lastBackupEpochMs = Date.now();
+      saveData();
+      downloadFile('locus-export.md', buildMarkdownExport(), 'text/markdown');
+      render();
+      showToast('Exported locus-export.md');
+    };
+    window.toggleCatShopping = (id) => {
+      const c = getCategoryById(id);
+      if (c) { c.shoppingMode = !c.shoppingMode; saveData(); render(); }
+    };
+    window.moveCat = (id, delta) => {
+      const list = getCategories(ui.settingsModule);
+      const idx = list.findIndex(c => c.id === id);
+      const target = idx + delta;
+      if (idx === -1 || target < 0 || target >= list.length) return;
+      const [moved] = list.splice(idx, 1);
+      list.splice(target, 0, moved);
+      list.forEach((c, i) => { c.sortOrder = i; });
+      saveData(); render();
+    };
+    window.deleteCat = (id) => {
+      db.categories = db.categories.filter(c => c.id !== id);
+      db.weeklyBlocks = db.weeklyBlocks.filter(b => b.categoryId !== id);
+      saveData(); render();
+    };
+    window.addNewCategory = () => {
+      const name = (newCatDraft.name || '').trim();
+      if (!name) return;
+      const existing = getCategories(ui.settingsModule);
+      db.categories.push({
+        id: nextId(),
+        module: ui.settingsModule,
+        name,
+        colorHex: newCatDraft.colorHex,
+        shoppingMode: ui.settingsModule === 'TASKS' ? !!newCatDraft.shoppingMode : false,
+        sortOrder: existing.length,
+        weeklyTargetHours: 0
+      });
+      newCatDraft.name = '';
+      newCatDraft.shoppingMode = false;
+      saveData(); render(); showToast(`Added "${name}"`);
+    };
+    window.saveEditedCategory = () => {
+      if (!editCatDraft || !editCatDraft.name.trim()) return;
+      const idx = db.categories.findIndex(c => c.id === editCatDraft.id);
+      if (idx !== -1) {
+        db.categories[idx] = {
+          ...editCatDraft,
+          name: editCatDraft.name.trim(),
+          weeklyTargetHours: editCatDraft.shoppingMode ? 0 : (editCatDraft.weeklyTargetHours || 0)
+        };
+      }
+      editCatDraft = null;
+      saveData(); openModal('SETTINGS'); render();
+    };
+
+    // Boot
+    generateLocusIconsAndManifest();
+    render();
+  </script>
+</body>
+</html>
